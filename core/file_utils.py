@@ -25,18 +25,25 @@ def get_file_hash(filepath: str) -> Optional[str]:
     except Exception:
         return None
 
+def file_name(key: str) -> str:
+    """
+    Returns the bare file name of a file key, which may be a relative path
+    with "/" separators.
+    """
+    return key.rsplit('/', 1)[-1]
+
 def get_file_path_parts(filename: str) -> List[str]:
     """
     Splits a filename into logical parts to build a hierarchical tree, 
     stripping technical suffixes and noise words.
 
     Args:
-        filename (str): The name of the file to parse.
+        filename (str): The file key to parse; only its file name is used.
 
     Returns:
         List[str]: A list of logical path parts.
     """
-    name = filename.rsplit('.', 1)[0]
+    name = file_name(filename).rsplit('.', 1)[0]
     parts = name.split('_')
     
     if len(parts) == 1: 

@@ -16,7 +16,8 @@ from ui.components.filter_table import FilterTable
 from utils.i18n import LocalizationManager
 from utils.config import ConfigManager
 from core.analyzer import AssetAnalyzer, AnalysisResult
-from core.file_utils import get_file_path_parts
+from core.file_utils import file_name, get_file_path_parts
+from core.filters import passes_filters
 from core.models import TreeNode
 
 class SpriteComparerApp(QMainWindow):
@@ -445,16 +446,9 @@ class SpriteComparerApp(QMainWindow):
         cap_filter = self.cb_capital.isChecked()
 
         for f in file_collection:
-            name_to_check = f.lower() 
-            if cap_filter:
-                parts = f.split('_')
-                if len(parts) < 2 or not parts[1] or not parts[1][0].isupper(): 
-                    continue
-            if exc_filters and any(exc in name_to_check for exc in exc_filters): 
+            if not passes_filters(f, inc_filters, exc_filters, cap_filter):
                 continue
-            if inc_filters and not any(inc in name_to_check for inc in inc_filters): 
-                continue
-            
+
             if isinstance(filtered, set): 
                 filtered.add(f)
             else: 
@@ -709,6 +703,7 @@ class SpriteComparerApp(QMainWindow):
             for item in selected_items:
                 raw_text = item.text(0)
                 clean_name = raw_text.split(' (')[0].split(' (+')[0].replace("❌ ", "").replace("✅ ", "").replace("🔄 ", "")
+                clean_name = file_name(clean_name)  # filters match file names, not folders
                 if action == action_inc: 
                     self.table_include.add_row(clean_name)
                 elif action == action_exc: 
@@ -772,11 +767,17 @@ class SpriteComparerApp(QMainWindow):
             f_ren = f_ren_base if self.cb_state_ren.isChecked() else {}
             f_com = f_com_base if self.cb_state_com.isChecked() else set()
 
+        def copy_to(src: Path, dst_dir: Path, key: str) -> None:
+            # A key may hold folders when several files share a name
+            dst = dst_dir / key
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
         if self.is_single_mode:
             output_dir = base_dir / f"Export_{prof_name}_{v1_name}"
             output_dir.mkdir(parents=True, exist_ok=True)
             for f in f_com: 
-                shutil.copy2(self.analysis_data.files_old_map[f], output_dir / f)
+                copy_to(self.analysis_data.files_old_map[f], output_dir, f)
         else:
             v2_name = self.combo_v2.currentText().replace(" ", "_")
             output_dir = base_dir / f"Export_{prof_name}_{v1_name}_vs_{v2_name}"
@@ -791,10 +792,10 @@ class SpriteComparerApp(QMainWindow):
             if f_ren: ren_dir.mkdir(parents=True, exist_ok=True)
             if f_com: com_dir.mkdir(parents=True, exist_ok=True)
 
-            for f in f_del: shutil.copy2(self.analysis_data.files_old_map[f], del_dir / f)
-            for f in f_add: shutil.copy2(self.analysis_data.files_new_map[f], add_dir / f)
-            for f in f_ren: shutil.copy2(self.analysis_data.files_new_map[f], ren_dir / f)
-            for f in f_com: shutil.copy2(self.analysis_data.files_new_map[f], com_dir / f)
+            for f in f_del: copy_to(self.analysis_data.files_old_map[f], del_dir, f)
+            for f in f_add: copy_to(self.analysis_data.files_new_map[f], add_dir, f)
+            for f in f_ren: copy_to(self.analysis_data.files_new_map[f], ren_dir, f)
+            for f in f_com: copy_to(self.analysis_data.files_new_map[f], com_dir, f)
 
         QMessageBox.information(self, self.t("btn_export"), self.t("msg_export") + str(output_dir))
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(output_dir)))
