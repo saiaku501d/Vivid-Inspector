@@ -54,3 +54,37 @@ def test_worker_reports_errors(app, tmp_path, monkeypatch):
     assert worker.wait(10_000)
 
     assert worker.error == "disk on fire" and worker.result is None
+
+
+def test_worker_loads_and_saves_the_hash_cache(app, tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    (old / "a_old.png").write_text("same")
+    (new / "a_new.png").write_text("same")
+    cache_file = tmp_path / "hash_cache.json"
+
+    worker = AnalysisWorker(str(old), str(new), hash_cache_path=str(cache_file))
+    worker.start()
+    worker.wait()
+
+    assert worker.result.renamed_files == {"a_new.png": "a_old.png"}
+    assert len(worker.hash_cache) == 2
+    assert cache_file.exists()
+
+    again = AnalysisWorker(str(old), str(new), hash_cache=worker.hash_cache)
+    again.start()
+    again.wait()
+    assert again.result.cached_hashes == 2
+
+
+def test_worker_without_rename_search_needs_no_cache(app, tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    worker = AnalysisWorker(str(old), str(new), detect_renames=False,
+                            hash_cache_path=str(tmp_path / "hash_cache.json"))
+    worker.start()
+    worker.wait()
+    assert worker.hash_cache is None
+    assert not (tmp_path / "hash_cache.json").exists()

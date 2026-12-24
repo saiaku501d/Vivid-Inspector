@@ -1,6 +1,7 @@
 from typing import Sequence
 
 from .file_utils import file_name
+from .naming import DEFAULT_RULES, NamingRules, split_name
 
 
 def passes_filters(
@@ -8,6 +9,7 @@ def passes_filters(
     include: Sequence[str],
     exclude: Sequence[str],
     require_capital: bool,
+    rules: NamingRules = DEFAULT_RULES,
 ) -> bool:
     """
     Checks a file against the text filters. Only the file name is checked,
@@ -17,15 +19,17 @@ def passes_filters(
         key: The file key (a file name or a relative path).
         include: Lowercase substrings; if any are given, the name must contain one.
         exclude: Lowercase substrings; the name must contain none of them.
-        require_capital: Whether the second "_"-separated part must start with a capital.
+        require_capital: Whether the second part of the name (split by the naming rules)
+                         must start with a capital.
+        rules: The naming rules of the current context.
 
     Returns:
         bool: True if the file should be shown.
     """
     name = file_name(key)
     if require_capital:
-        parts = name.split('_')
-        if len(parts) < 2 or not parts[1] or not parts[1][0].isupper():
+        parts = split_name(name, rules)
+        if len(parts) < 2 or not parts[1][0].isupper():
             return False
     lowered = name.lower()
     if exclude and any(exc in lowered for exc in exclude):

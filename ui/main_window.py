@@ -15,6 +15,7 @@ from PyQt6.QtCore import Qt, QUrl, QTimer
 
 from ui.components.filter_table import FilterTable
 from ui.components.version_dialog import VersionDialog
+from ui.components.naming_dialog import NamingDialog
 from ui.components.gallery import (
     GalleryEntry, GalleryPanel, STATUS_ADDED, STATUS_COMMON, STATUS_DELETED, STATUS_RENAMED
 )
@@ -22,7 +23,9 @@ from ui.analysis_worker import AnalysisWorker
 from utils.i18n import LocalizationManager
 from utils.config import ConfigManager, edit_version
 from core.analyzer import AnalysisResult, STAGE_HASH
-from core.file_utils import OTHER_GROUP, file_name, get_file_path_parts
+from core.file_utils import OTHER_GROUP, file_name
+from core.naming import NamingRules, group_parts
+from core.hash_cache import HashCache
 from core.filters import passes_filters
 from core.models import TreeNode
 
@@ -53,6 +56,7 @@ class SpriteComparerApp(QMainWindow):
         
         self.analysis_data = AnalysisResult()
         self._worker: AnalysisWorker | None = None
+        self._hash_cache: HashCache | None = None  # loaded by the first analysis that needs it
 
         # Typing in a filter refreshes the view once the user pauses
         self._refresh_timer = QTimer(self)
@@ -123,11 +127,15 @@ class SpriteComparerApp(QMainWindow):
         self.btn_del_profile.clicked.connect(self.delete_profile)
         self.btn_ren_profile.setFixedWidth(35)
         self.btn_del_profile.setFixedWidth(35)
+        self.btn_naming = QPushButton("⚙️")
+        self.btn_naming.setFixedWidth(35)
+        self.btn_naming.clicked.connect(self.edit_naming_rules)
         
         profile_layout.addWidget(self.combo_profile)
         profile_layout.addWidget(self.btn_add_profile)
         profile_layout.addWidget(self.btn_ren_profile)
         profile_layout.addWidget(self.btn_del_profile)
+        profile_layout.addWidget(self.btn_naming)
         self.group_profile.setLayout(profile_layout)
         left_layout.addWidget(self.group_profile)
 
@@ -161,6 +169,14 @@ class SpriteComparerApp(QMainWindow):
         layout_new.addWidget(self.combo_v2)
         layout_new.addWidget(self.btn_edit_v2)
         paths_layout.addLayout(layout_new)
+
+        self.cb_renames = QCheckBox()
+        self.cb_renames.toggled.connect(self.on_detect_renames_toggled)
+        paths_layout.addWidget(self.cb_renames)
+        self.lbl_renames_note = QLabel()
+        self.lbl_renames_note.setWordWrap(True)
+        self.lbl_renames_note.setStyleSheet("color: #e67e22; font-size: 11px; margin-left: 20px;")
+        paths_layout.addWidget(self.lbl_renames_note)
 
         for combo, btn in ((self.combo_v1, self.btn_edit_v1), (self.combo_v2, self.btn_edit_v2)):
             btn.setFixedWidth(35)
@@ -300,6 +316,7 @@ class SpriteComparerApp(QMainWindow):
         self.btn_add_profile.setText(self.t("btn_new"))
         self.btn_ren_profile.setText(self.t("btn_ren"))
         self.btn_del_profile.setText(self.t("btn_del"))
+        self.btn_naming.setToolTip(self.t("tip_naming"))
         
         self.group_paths.setTitle(self.t("grp_versions"))
         self.btn_add_version.setText(self.t("btn_add_v"))
@@ -308,6 +325,10 @@ class SpriteComparerApp(QMainWindow):
         self.lbl_v2.setText(self.t("lbl_v2"))
         self.btn_edit_v1.setToolTip(self.t("tip_edit_v"))
         self.btn_edit_v2.setToolTip(self.t("tip_edit_v"))
+        self.cb_renames.setText(self.t("cb_renames"))
+        self.lbl_renames_note.setText(self.t("note_renames"))
+        for widget in (self.cb_renames, self.lbl_renames_note):
+            widget.setToolTip(self.t("tip_renames"))
         
         self.btn_compare.setText(self.t("btn_analyze"))
         self.btn_cancel_analysis.setText(self.t("btn_cancel"))
@@ -428,6 +449,49 @@ class SpriteComparerApp(QMainWindow):
             self.update_version_combos()
             self.save_settings()
 
+    def naming_rules(self) -> NamingRules:
+        """The naming rules of the current context (defaults if it has none)."""
+        prof = self.config.get("profiles", {}).get(self.current_profile_name, {})
+        return NamingRules.from_dict(prof.get("naming"))
+
+    def edit_naming_rules(self) -> bool:
+        """
+        Opens the naming rules of the current context; saved rules regroup the
+        results at once, without a new analysis.
+
+        Returns:
+            bool: True if the rules were changed.
+        """
+        prof = self.config.get("profiles", {}).get(self.current_profile_name)
+        if prof is None:
+            return False
+        names = [file_name(k) for k in self.analysis_data.files_old_map]
+        names += [file_name(k) for k in self.analysis_data.files_new_map]
+        dialog = NamingDialog(self, self.t, self.naming_rules(), names, self.current_profile_name)
+        if dialog.exec() != NamingDialog.DialogCode.Accepted:
+            return False
+        prof["naming"] = dialog.rules().to_dict()
+        self.save_settings()
+        self.refresh_view()
+        return True
+
+    def detect_renames(self) -> bool:
+        """Whether the current context looks for renamed files (on unless turned off)."""
+        prof = self.config.get("profiles", {}).get(self.current_profile_name, {})
+        return prof.get("detect_renames", True) is not False
+
+    def on_detect_renames_toggled(self, checked: bool) -> None:
+        """Stores the choice in the context; it applies from the next analysis."""
+        self.lbl_renames_note.setVisible(checked)
+        prof = self.config.get("profiles", {}).get(self.current_profile_name)
+        if prof is not None and self.detect_renames() != checked:
+            prof["detect_renames"] = checked
+            self.save_settings()
+
+    def hash_cache_path(self) -> Path:
+        """The hash cache lives next to the settings file."""
+        return self.config.config_path.with_name("hash_cache.json")
+
     def on_profile_changed(self, name: str):
         profiles = self.config.get("profiles")
         if name in profiles:
@@ -496,6 +560,11 @@ class SpriteComparerApp(QMainWindow):
         v2_name = self.combo_v2.currentText()
         
         self.path_old = prof["versions"].get(v1_name, "")
+        self.cb_renames.blockSignals(True)
+        self.cb_renames.setChecked(self.detect_renames())
+        self.cb_renames.blockSignals(False)
+        self.cb_renames.setEnabled(v2_name != self.t("none_mode"))
+        self.lbl_renames_note.setVisible(self.cb_renames.isEnabled() and self.cb_renames.isChecked())
         if v2_name == self.t("none_mode"):
             self.is_single_mode = True
             self.path_new = self.path_old 
@@ -531,7 +600,12 @@ class SpriteComparerApp(QMainWindow):
 
         # Delegate the actual heavy lifting to the core logic module, off the UI thread
         compare_path = None if self.is_single_mode else self.path_new
-        self._worker = AnalysisWorker(self.path_old, compare_path, self)
+        self._worker = AnalysisWorker(
+            self.path_old, compare_path, self,
+            detect_renames=self.cb_renames.isChecked(),
+            hash_cache=self._hash_cache,
+            hash_cache_path=str(self.hash_cache_path()),
+        )
         self._worker.progress.connect(self.on_analysis_progress)
         self._worker.finished.connect(self.on_analysis_finished)
         self.set_busy(True)
@@ -567,6 +641,8 @@ class SpriteComparerApp(QMainWindow):
             return
         worker.deleteLater()
         self.set_busy(False)
+        if worker.hash_cache is not None:
+            self._hash_cache = worker.hash_cache
 
         if worker.result is not None:
             self.analysis_data = worker.result
@@ -613,9 +689,10 @@ class SpriteComparerApp(QMainWindow):
         inc_filters = self.table_include.get_active_filters()
         exc_filters = self.table_exclude.get_active_filters()
         cap_filter = self.cb_capital.isChecked()
+        rules = self.naming_rules()
 
         for f in file_collection:
-            if not passes_filters(f, inc_filters, exc_filters, cap_filter):
+            if not passes_filters(f, inc_filters, exc_filters, cap_filter, rules):
                 continue
 
             if isinstance(filtered, set): 
@@ -671,6 +748,9 @@ class SpriteComparerApp(QMainWindow):
             </table>
             """
         else:
+            data = self.analysis_data
+            ren_total = len(data.renamed_files) if data.detect_renames else self.t("stat_ren_off")
+            self.cb_state_ren.setEnabled(data.detect_renames)
             stats_html = f"""
             <table cellspacing="0" cellpadding="6">
                 <tr>
@@ -678,7 +758,7 @@ class SpriteComparerApp(QMainWindow):
                     <td><span style='color: gray;'><b>{self.t('stat_com')}</b> {len(self.analysis_data.common_files)}</span></td>
                     <td><span style='color: #d32f2f;'><b>{self.t('stat_del')}</b> {len(self.analysis_data.deleted_files)}</span></td>
                     <td><span style='color: #388e3c;'><b>{self.t('stat_add')}</b> {len(self.analysis_data.added_files)}</span></td>
-                    <td><span style='color: #1976d2;'><b>{self.t('stat_ren')}</b> {len(self.analysis_data.renamed_files)}</span></td>
+                    <td><span style='color: #1976d2;'><b>{self.t('stat_ren')}</b> {ren_total}</span></td>
                 </tr>
                 <tr>
                     <td><b>{self.t('lbl_filtered')}</b></td>
@@ -690,7 +770,7 @@ class SpriteComparerApp(QMainWindow):
             </table>
             """
         
-        self.label_summary.setText(stats_html)
+        self.label_summary.setText(stats_html + self.analysis_timing_html())
 
         if self.display_mode == "tree": 
             self.build_and_render_tree(f_del, f_add, f_com, f_ren)
@@ -699,6 +779,14 @@ class SpriteComparerApp(QMainWindow):
         self.update_gallery()
             
         self.save_settings()
+
+    def analysis_timing_html(self) -> str:
+        """A small line with how long the analysis took and how much content it compared."""
+        data = self.analysis_data
+        text = self.t("stat_time").format(seconds=f"{data.duration:.1f}")
+        if data.hashed_files:
+            text += " · " + self.t("stat_hashed").format(count=data.hashed_files, cached=data.cached_hashes)
+        return f"<p style='color: gray; font-size: 11px;'>{text}</p>"
 
     def show_flat_all(self, f_del, f_add, f_com, f_ren):
         self.tree.clear()
@@ -722,23 +810,17 @@ class SpriteComparerApp(QMainWindow):
     def build_and_render_tree(self, f_del, f_add, f_com, f_ren):
         self.tree.clear()
         root = TreeNode()
-        
-        for f in f_com:
+        rules = self.naming_rules()
+
+        def node_for(key: str) -> TreeNode:
             n = root
-            for p in get_file_path_parts(f): n = n.children[p]
-            n.common.append(f)
-        for f in f_del:
-            n = root
-            for p in get_file_path_parts(f): n = n.children[p]
-            n.deleted.append(f)
-        for f in f_add:
-            n = root
-            for p in get_file_path_parts(f): n = n.children[p]
-            n.added.append(f)
-        for new_n, old_n in f_ren.items():
-            n = root
-            for p in get_file_path_parts(new_n): n = n.children[p]
-            n.renamed.append((new_n, old_n))
+            for p in group_parts(key, rules): n = n.children[p]
+            return n
+
+        for f in f_com: node_for(f).common.append(f)
+        for f in f_del: node_for(f).deleted.append(f)
+        for f in f_add: node_for(f).added.append(f)
+        for new_n, old_n in f_ren.items(): node_for(new_n).renamed.append((new_n, old_n))
 
         def _render(parent_widget, node, name, level):
             t_del, t_add, t_com, t_ren = node.count_recursive()
@@ -965,7 +1047,7 @@ class SpriteComparerApp(QMainWindow):
     def get_full_path_str(self, item) -> str:
         """
         A file's full name, or for a group the name prefix it stands for: the
-        groups above it joined with "_". File names already hold their prefixes;
+        groups above it joined with the context's first separator. File names already hold their prefixes;
         status groups and the "Other" group add nothing.
         """
         tag = item.data(0, FILE_ROLE)
@@ -978,7 +1060,7 @@ class SpriteComparerApp(QMainWindow):
             if group and group != OTHER_GROUP:
                 parts.append(group)
             current = current.parent()
-        return "_".join(reversed(parts)) or self.item_name(item)
+        return self.naming_rules().join_separator.join(reversed(parts)) or self.item_name(item)
 
     def copy_names(self, items, full_path=False):
         names = []
