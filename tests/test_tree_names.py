@@ -155,3 +155,29 @@ def test_context_naming_rules_regroup_the_tree(window, monkeypatch):
     assert window.get_full_path_str(find_group(window, "btn")) == "ui-btn"
     saved = json.load(open("settings.json", encoding="utf-8"))
     assert saved["profiles"][window.current_profile_name]["naming"]["separators"] == "-"
+
+
+def test_rename_search_is_a_context_setting(window):
+    import json
+    assert window.cb_renames.isChecked()
+    window.cb_renames.setChecked(False)
+    assert window.lbl_renames_note.isHidden()
+    assert not window.detect_renames()
+    saved = json.load(open("settings.json", encoding="utf-8"))
+    assert saved["profiles"][window.current_profile_name]["detect_renames"] is False
+
+    window.cb_renames.setChecked(True)
+    assert not window.lbl_renames_note.isHidden()
+
+
+def test_summary_shows_when_renames_were_not_searched(window):
+    window.analysis_data.detect_renames = False
+    window.refresh_view()
+    assert window.t("stat_ren_off") in window.label_summary.text()
+    assert not window.cb_state_ren.isEnabled()
+
+    window.analysis_data.detect_renames = True
+    window.analysis_data.hashed_files, window.analysis_data.cached_hashes = 20, 15
+    window.refresh_view()
+    assert window.cb_state_ren.isEnabled()
+    assert window.t("stat_hashed").format(count=20, cached=15) in window.label_summary.text()

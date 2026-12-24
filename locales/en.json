@@ -96,5 +96,11 @@
   "naming_try": "Try a name:",
   "naming_preview": "How the current files would be grouped:",
   "naming_stats": "Files: {files} · top-level groups: {top} · in «{other}»: {other_count}",
-  "naming_no_files": "Run an analysis to preview the grouping of your files here."
+  "naming_no_files": "Run an analysis to preview the grouping of your files here.",
+  "cb_renames": "🔍 Find renamed files",
+  "note_renames": "⚠ Slower: reads file contents. Repeated analyses are fast thanks to the cache.",
+  "tip_renames": "Renamed files are found by comparing the contents of deleted and added files of the same size.\nThe first analysis of a new version reads those files from disk, which can take seconds for thousands of files.\nHashes are cached (hash_cache.json next to the settings), so files that have not changed are not read again.\nWhen off, a renamed file is shown as deleted plus added. Applies from the next analysis.",
+  "stat_ren_off": "off",
+  "stat_time": "Analysis: {seconds} s",
+  "stat_hashed": "contents compared: {count} files ({cached} from the cache)"
 }

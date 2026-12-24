@@ -187,3 +187,58 @@ def test_symlinked_folders_are_not_followed(dirs):
     r = AssetAnalyzer.analyze(str(old))
 
     assert r.common_files == {"a.png"}
+
+
+def test_renames_can_be_turned_off(dirs, monkeypatch):
+    old, new = dirs
+    write(old, "hero_old.png", "pixels")
+    write(new, "hero_new.png", "pixels")
+    import core.analyzer as analyzer
+    monkeypatch.setattr(analyzer, "get_file_hash", lambda path: pytest.fail("no file should be read"))
+
+    r = AssetAnalyzer.analyze(str(old), str(new), detect_renames=False)
+
+    assert not r.detect_renames
+    assert r.renamed_files == {}
+    assert r.deleted_files == {"hero_old.png"}
+    assert r.added_files == {"hero_new.png"}
+    assert r.hashed_files == 0
+
+
+def test_a_second_analysis_takes_hashes_from_the_cache(dirs, tmp_path, monkeypatch):
+    import os
+    import core.analyzer as analyzer
+    from core.hash_cache import HashCache
+    old, new = dirs
+    write(old, "hero_old.png", "pixels")
+    write(new, "hero_new.png", "pixels")
+    write(old, "gone.png", "xxxxxx")  # same size, other content
+    cache_file = tmp_path / "cache.json"
+    reads = []
+    real_hash = analyzer.get_file_hash
+    monkeypatch.setattr(analyzer, "get_file_hash", lambda path: reads.append(path) or real_hash(path))
+
+    def run():
+        cache = HashCache(cache_file)
+        result = AssetAnalyzer.analyze(str(old), str(new), hash_cache=cache)
+        cache.save()
+        return result
+
+    first = run()
+    assert (first.hashed_files, first.cached_hashes, len(reads)) == (3, 0, 3)
+
+    reads.clear()
+    second = run()
+    assert reads == []
+    assert (second.hashed_files, second.cached_hashes) == (3, 3)
+    assert second.renamed_files == {"hero_new.png": "hero_old.png"}
+    assert second.deleted_files == {"gone.png"}
+
+    # A changed file (same size, newer modification time) is read again
+    write(new, "hero_new.png", "pixelz")
+    st = os.stat(new / "hero_new.png")
+    os.utime(new / "hero_new.png", ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
+    reads.clear()
+    third = run()
+    assert [Path(r).name for r in reads] == ["hero_new.png"]
+    assert third.renamed_files == {}

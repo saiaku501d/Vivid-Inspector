@@ -25,6 +25,7 @@ from utils.config import ConfigManager, edit_version
 from core.analyzer import AnalysisResult, STAGE_HASH
 from core.file_utils import OTHER_GROUP, file_name
 from core.naming import NamingRules, group_parts
+from core.hash_cache import HashCache
 from core.filters import passes_filters
 from core.models import TreeNode
 
@@ -55,6 +56,7 @@ class SpriteComparerApp(QMainWindow):
         
         self.analysis_data = AnalysisResult()
         self._worker: AnalysisWorker | None = None
+        self._hash_cache: HashCache | None = None  # loaded by the first analysis that needs it
 
         # Typing in a filter refreshes the view once the user pauses
         self._refresh_timer = QTimer(self)
@@ -167,6 +169,14 @@ class SpriteComparerApp(QMainWindow):
         layout_new.addWidget(self.combo_v2)
         layout_new.addWidget(self.btn_edit_v2)
         paths_layout.addLayout(layout_new)
+
+        self.cb_renames = QCheckBox()
+        self.cb_renames.toggled.connect(self.on_detect_renames_toggled)
+        paths_layout.addWidget(self.cb_renames)
+        self.lbl_renames_note = QLabel()
+        self.lbl_renames_note.setWordWrap(True)
+        self.lbl_renames_note.setStyleSheet("color: #e67e22; font-size: 11px; margin-left: 20px;")
+        paths_layout.addWidget(self.lbl_renames_note)
 
         for combo, btn in ((self.combo_v1, self.btn_edit_v1), (self.combo_v2, self.btn_edit_v2)):
             btn.setFixedWidth(35)
@@ -315,6 +325,10 @@ class SpriteComparerApp(QMainWindow):
         self.lbl_v2.setText(self.t("lbl_v2"))
         self.btn_edit_v1.setToolTip(self.t("tip_edit_v"))
         self.btn_edit_v2.setToolTip(self.t("tip_edit_v"))
+        self.cb_renames.setText(self.t("cb_renames"))
+        self.lbl_renames_note.setText(self.t("note_renames"))
+        for widget in (self.cb_renames, self.lbl_renames_note):
+            widget.setToolTip(self.t("tip_renames"))
         
         self.btn_compare.setText(self.t("btn_analyze"))
         self.btn_cancel_analysis.setText(self.t("btn_cancel"))
@@ -461,6 +475,23 @@ class SpriteComparerApp(QMainWindow):
         self.refresh_view()
         return True
 
+    def detect_renames(self) -> bool:
+        """Whether the current context looks for renamed files (on unless turned off)."""
+        prof = self.config.get("profiles", {}).get(self.current_profile_name, {})
+        return prof.get("detect_renames", True) is not False
+
+    def on_detect_renames_toggled(self, checked: bool) -> None:
+        """Stores the choice in the context; it applies from the next analysis."""
+        self.lbl_renames_note.setVisible(checked)
+        prof = self.config.get("profiles", {}).get(self.current_profile_name)
+        if prof is not None and self.detect_renames() != checked:
+            prof["detect_renames"] = checked
+            self.save_settings()
+
+    def hash_cache_path(self) -> Path:
+        """The hash cache lives next to the settings file."""
+        return self.config.config_path.with_name("hash_cache.json")
+
     def on_profile_changed(self, name: str):
         profiles = self.config.get("profiles")
         if name in profiles:
@@ -529,6 +560,11 @@ class SpriteComparerApp(QMainWindow):
         v2_name = self.combo_v2.currentText()
         
         self.path_old = prof["versions"].get(v1_name, "")
+        self.cb_renames.blockSignals(True)
+        self.cb_renames.setChecked(self.detect_renames())
+        self.cb_renames.blockSignals(False)
+        self.cb_renames.setEnabled(v2_name != self.t("none_mode"))
+        self.lbl_renames_note.setVisible(self.cb_renames.isEnabled() and self.cb_renames.isChecked())
         if v2_name == self.t("none_mode"):
             self.is_single_mode = True
             self.path_new = self.path_old 
@@ -564,7 +600,12 @@ class SpriteComparerApp(QMainWindow):
 
         # Delegate the actual heavy lifting to the core logic module, off the UI thread
         compare_path = None if self.is_single_mode else self.path_new
-        self._worker = AnalysisWorker(self.path_old, compare_path, self)
+        self._worker = AnalysisWorker(
+            self.path_old, compare_path, self,
+            detect_renames=self.cb_renames.isChecked(),
+            hash_cache=self._hash_cache,
+            hash_cache_path=str(self.hash_cache_path()),
+        )
         self._worker.progress.connect(self.on_analysis_progress)
         self._worker.finished.connect(self.on_analysis_finished)
         self.set_busy(True)
@@ -600,6 +641,8 @@ class SpriteComparerApp(QMainWindow):
             return
         worker.deleteLater()
         self.set_busy(False)
+        if worker.hash_cache is not None:
+            self._hash_cache = worker.hash_cache
 
         if worker.result is not None:
             self.analysis_data = worker.result
@@ -705,6 +748,9 @@ class SpriteComparerApp(QMainWindow):
             </table>
             """
         else:
+            data = self.analysis_data
+            ren_total = len(data.renamed_files) if data.detect_renames else self.t("stat_ren_off")
+            self.cb_state_ren.setEnabled(data.detect_renames)
             stats_html = f"""
             <table cellspacing="0" cellpadding="6">
                 <tr>
@@ -712,7 +758,7 @@ class SpriteComparerApp(QMainWindow):
                     <td><span style='color: gray;'><b>{self.t('stat_com')}</b> {len(self.analysis_data.common_files)}</span></td>
                     <td><span style='color: #d32f2f;'><b>{self.t('stat_del')}</b> {len(self.analysis_data.deleted_files)}</span></td>
                     <td><span style='color: #388e3c;'><b>{self.t('stat_add')}</b> {len(self.analysis_data.added_files)}</span></td>
-                    <td><span style='color: #1976d2;'><b>{self.t('stat_ren')}</b> {len(self.analysis_data.renamed_files)}</span></td>
+                    <td><span style='color: #1976d2;'><b>{self.t('stat_ren')}</b> {ren_total}</span></td>
                 </tr>
                 <tr>
                     <td><b>{self.t('lbl_filtered')}</b></td>
@@ -724,7 +770,7 @@ class SpriteComparerApp(QMainWindow):
             </table>
             """
         
-        self.label_summary.setText(stats_html)
+        self.label_summary.setText(stats_html + self.analysis_timing_html())
 
         if self.display_mode == "tree": 
             self.build_and_render_tree(f_del, f_add, f_com, f_ren)
@@ -733,6 +779,14 @@ class SpriteComparerApp(QMainWindow):
         self.update_gallery()
             
         self.save_settings()
+
+    def analysis_timing_html(self) -> str:
+        """A small line with how long the analysis took and how much content it compared."""
+        data = self.analysis_data
+        text = self.t("stat_time").format(seconds=f"{data.duration:.1f}")
+        if data.hashed_files:
+            text += " · " + self.t("stat_hashed").format(count=data.hashed_files, cached=data.cached_hashes)
+        return f"<p style='color: gray; font-size: 11px;'>{text}</p>"
 
     def show_flat_all(self, f_del, f_add, f_com, f_ren):
         self.tree.clear()
