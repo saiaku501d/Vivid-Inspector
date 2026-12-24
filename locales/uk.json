@@ -70,5 +70,8 @@
   "gallery_selected": "Вибрано файлів: {count}",
   "gallery_empty": "Немає файлів для показу",
   "gallery_size": "Розмір:",
-  "ctx_copy_names": "📋 Копіювати імена"
+  "ctx_copy_names": "📋 Копіювати імена",
+  "ctx_copy_menu": "📋 Копіювати ім'я",
+  "ctx_copy_local": "1. Локальне ім'я",
+  "ctx_copy_full": "2. Повний шлях"
 }

@@ -70,5 +70,8 @@
   "gallery_selected": "Selected files: {count}",
   "gallery_empty": "No files to show",
   "gallery_size": "Size:",
-  "ctx_copy_names": "📋 Copy names"
+  "ctx_copy_names": "📋 Copy names",
+  "ctx_copy_menu": "📋 Copy Name",
+  "ctx_copy_local": "1. Local Name",
+  "ctx_copy_full": "2. Full Path"
 }

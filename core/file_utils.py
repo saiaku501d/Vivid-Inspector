@@ -3,6 +3,9 @@ import hashlib
 import re
 from typing import List, Optional
 
+# Tree group for files whose names have no "_"-separated prefix
+OTHER_GROUP = "Інше"
+
 def get_file_hash(filepath: str) -> Optional[str]:
     """
     Calculates the MD5 hash of a file in chunks to minimize memory usage.
@@ -47,7 +50,7 @@ def get_file_path_parts(filename: str) -> List[str]:
     parts = name.split('_')
     
     if len(parts) == 1: 
-        return ["Інше"]
+        return [OTHER_GROUP]
         
     path = [parts[0]]
     noise_words = {'old', 'new', 'blink', 'alt', 'intro', 'loop'}

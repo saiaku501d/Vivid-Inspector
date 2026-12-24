@@ -21,12 +21,14 @@ from ui.analysis_worker import AnalysisWorker
 from utils.i18n import LocalizationManager
 from utils.config import ConfigManager, edit_version
 from core.analyzer import AnalysisResult, STAGE_HASH
-from core.file_utils import file_name, get_file_path_parts
+from core.file_utils import OTHER_GROUP, file_name, get_file_path_parts
 from core.filters import passes_filters
 from core.models import TreeNode
 
 # Tree items that stand for a file carry (key, status, old name) in this role
 FILE_ROLE = Qt.ItemDataRole.UserRole + 1
+# Tree items that stand for a name group carry their own part of the name in this role
+GROUP_ROLE = Qt.ItemDataRole.UserRole + 2
 
 
 class SpriteComparerApp(QMainWindow):
@@ -789,6 +791,7 @@ class SpriteComparerApp(QMainWindow):
 
                 current_widget = QTreeWidgetItem([item_text])
                 current_widget.setForeground(0, color)
+                current_widget.setData(0, GROUP_ROLE, name)
                 if first_path: current_widget.setData(0, 32, first_path)
                 
                 if level == 1:
@@ -889,9 +892,9 @@ class SpriteComparerApp(QMainWindow):
         action_preview = menu.addAction(self.t("ctx_view"))
         menu.addSeparator()
         
-        copy_menu = menu.addMenu("📋 Copy Name")
-        action_copy_local = copy_menu.addAction("1. Local Name")
-        action_copy_full = copy_menu.addAction("2. Full Path")
+        copy_menu = menu.addMenu(self.t("ctx_copy_menu"))
+        action_copy_local = copy_menu.addAction(self.t("ctx_copy_local"))
+        action_copy_full = copy_menu.addAction(self.t("ctx_copy_full"))
         
         menu.addSeparator()
         action_inc = menu.addAction(self.t("ctx_inc"))
@@ -910,9 +913,7 @@ class SpriteComparerApp(QMainWindow):
             
         elif action == action_inc or action == action_exc:
             for item in selected_items:
-                raw_text = item.text(0)
-                clean_name = raw_text.split(' (')[0].split(' (+')[0].replace("❌ ", "").replace("✅ ", "").replace("🔄 ", "")
-                clean_name = file_name(clean_name)  # filters match file names, not folders
+                clean_name = self.item_name(item)
                 if action == action_inc: 
                     self.table_include.add_row(clean_name)
                 elif action == action_exc: 
@@ -923,14 +924,41 @@ class SpriteComparerApp(QMainWindow):
         if file_path and os.path.exists(file_path): 
             QDesktopServices.openUrl(QUrl.fromLocalFile(file_path))
 
-    def get_full_path_str(self, item):
-        path_parts = []
+    def item_name(self, item) -> str:
+        """
+        The name a tree item stands for: a file's own name (without folders), or a
+        group's part of the name. Status groups ("Deleted (3)") give their label.
+        """
+        tag = item.data(0, FILE_ROLE)
+        if tag:
+            return file_name(tag[0])
+        group = item.data(0, GROUP_ROLE)
+        if group:
+            return group
+        label = item.text(0).split(' (')[0]
+        for status_key in ("cb_del", "cb_add", "cb_ren"):
+            prefix = self.t(status_key).split(' (')[0]
+            if label == prefix:
+                return prefix.split(' ', 1)[-1]  # drop the emoji
+        return label
+
+    def get_full_path_str(self, item) -> str:
+        """
+        A file's full name, or for a group the name prefix it stands for: the
+        groups above it joined with "_". File names already hold their prefixes;
+        status groups and the "Other" group add nothing.
+        """
+        tag = item.data(0, FILE_ROLE)
+        if tag:
+            return file_name(tag[0])
+        parts = []
         current = item
         while current:
-            text = current.text(0).split(' (')[0].split(' (+')[0].replace("❌ ", "").replace("✅ ", "").replace("🔄 ", "")
-            path_parts.insert(0, text)
+            group = current.data(0, GROUP_ROLE)
+            if group and group != OTHER_GROUP:
+                parts.append(group)
             current = current.parent()
-        return "_".join(path_parts)
+        return "_".join(reversed(parts)) or self.item_name(item)
 
     def copy_names(self, items, full_path=False):
         names = []
@@ -938,8 +966,7 @@ class SpriteComparerApp(QMainWindow):
             if full_path:
                 names.append(self.get_full_path_str(item))
             else:
-                clean_name = item.text(0).split(' (')[0].split(' (+')[0].replace("❌ ", "").replace("✅ ", "").replace("🔄 ", "")
-                names.append(clean_name)
+                names.append(self.item_name(item))
         QApplication.clipboard().setText("\n".join(names))
         
     def copy_visible_tree(self):
