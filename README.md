@@ -23,6 +23,7 @@ Vivid Inspector is a desktop tool designed for managing and comparing unpacked g
     * **Quick Preview**: Double-click files to open them with your default system viewer.
     * **Gallery**: Thumbnails of the files under the selected tree groups (or of every file in the tree when nothing is selected), framed in the status colour. Select several groups with Ctrl/Shift; change the thumbnail size with the slider. Thumbnails load in the background, only for what is on screen.
     * **Context Menus**: Right-click to instantly add file names to your filter lists.
+    * **Copying**: Ctrl+C copies the selected tree items as full names (a group gives its prefix, e.g. `spr_weapon`), or the selected gallery files' names, one per line.
     * **Easy Export**: Copy lists to the clipboard or export specific assets to disk while preserving the structure.
 * **Version Management**: Organize your work with profiles and manage multiple version paths with support for recursive directory scanning.
 * **Moved Folders**: If a version's folder is missing, the error names the version and its path and offers to change the path. The ✏️ button next to a version edits its name and folder.

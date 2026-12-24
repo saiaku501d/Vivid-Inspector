@@ -96,3 +96,39 @@ def test_copy_names_puts_one_name_per_line_on_the_clipboard(window):
     assert QApplication.clipboard().text() == "spr_weapon_greatsword_0.png\nspr_weapon"
     window.copy_names(selection, full_path=False)
     assert QApplication.clipboard().text() == "spr_weapon_greatsword_0.png\nweapon"
+
+
+def test_ctrl_c_copies_full_paths_of_the_selection_in_tree_order(window):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    window.tree.clearSelection()
+    # Selected bottom-up: the copy still follows the tree order
+    find(window, "spr_weapon_greatsword_0.png").setSelected(True)
+    find_group(window, "item").setSelected(True)
+    QApplication.clipboard().clear()
+
+    QTest.keyClick(window.tree, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+
+    assert QApplication.clipboard().text() == "spr_item\nspr_weapon_greatsword_0.png"
+
+
+def test_ctrl_c_with_nothing_selected_copies_nothing(window):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    window.tree.clearSelection()
+    QApplication.clipboard().setText("before")
+    QTest.keyClick(window.tree, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    assert QApplication.clipboard().text() == "before"
+
+
+def test_ctrl_c_in_a_filter_field_still_copies_its_text(window):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
+    window.table_include.add_row("hero_idle")
+    field = window.table_include.rows[-1]["le"]
+    field.selectAll()
+    QTest.keyClick(field, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    assert QApplication.clipboard().text() == "hero_idle"

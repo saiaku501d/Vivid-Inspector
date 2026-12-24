@@ -5,11 +5,12 @@ from pathlib import Path
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
     QPushButton, QLabel, QFileDialog, QTreeWidget, 
-    QTreeWidgetItem, QMessageBox, QCheckBox, QGroupBox,
+    QTreeWidgetItem, QTreeWidgetItemIterator, QMessageBox, QCheckBox, QGroupBox,
     QSplitter, QSpacerItem, QSizePolicy, QComboBox, QScrollArea, QInputDialog,
     QMenu, QFrame, QApplication, QProgressBar
 )
-from PyQt6.QtGui import QColor, QDesktopServices
+from PyQt6.QtGui import QColor, QDesktopServices, QKeySequence
+from PyQt6.QtCore import QEvent
 from PyQt6.QtCore import Qt, QUrl, QTimer
 
 from ui.components.filter_table import FilterTable
@@ -277,6 +278,7 @@ class SpriteComparerApp(QMainWindow):
         self.tree.customContextMenuRequested.connect(self.on_right_click)
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         self.tree.itemSelectionChanged.connect(self.update_gallery)
+        self.tree.installEventFilter(self)  # Ctrl+C copies the full paths of the selection
 
         self.gallery = GalleryPanel(self.t)
         self.gallery.add_filter_requested.connect(self.add_filter_from_gallery)
@@ -885,16 +887,16 @@ class SpriteComparerApp(QMainWindow):
         self.open_file_from_item(item)
             
     def on_right_click(self, position):
-        selected_items = self.tree.selectedItems()
+        selected_items = self.selected_tree_items()
         if not selected_items: return
 
         menu = QMenu()
         action_preview = menu.addAction(self.t("ctx_view"))
         menu.addSeparator()
         
-        copy_menu = menu.addMenu(self.t("ctx_copy_menu"))
-        action_copy_local = copy_menu.addAction(self.t("ctx_copy_local"))
-        action_copy_full = copy_menu.addAction(self.t("ctx_copy_full"))
+        action_copy_local = menu.addAction(self.t("ctx_copy_local"))
+        action_copy_full = menu.addAction(self.t("ctx_copy_full"))
+        action_copy_full.setShortcut(QKeySequence(QKeySequence.StandardKey.Copy))  # shown as a hint
         
         menu.addSeparator()
         action_inc = menu.addAction(self.t("ctx_inc"))
@@ -918,6 +920,24 @@ class SpriteComparerApp(QMainWindow):
                     self.table_include.add_row(clean_name)
                 elif action == action_exc: 
                     self.table_exclude.add_row(clean_name)
+
+    def selected_tree_items(self) -> list:
+        """The selected tree items, in the order the tree shows them."""
+        iterator = QTreeWidgetItemIterator(self.tree, QTreeWidgetItemIterator.IteratorFlag.Selected)
+        items = []
+        while iterator.value():
+            items.append(iterator.value())
+            iterator += 1
+        return items
+
+    def eventFilter(self, obj, event) -> bool:
+        # Qt's own Ctrl+C in a tree copies only the current item's label, e.g. "weapon (1)"
+        if obj is self.tree and event.type() == QEvent.Type.KeyPress and event.matches(QKeySequence.StandardKey.Copy):
+            items = self.selected_tree_items()
+            if items:
+                self.copy_names(items, full_path=True)
+            return True
+        return super().eventFilter(obj, event)
 
     def open_file_from_item(self, item):
         file_path = item.data(0, 32)

@@ -6,10 +6,10 @@ from pathlib import Path
 from typing import Callable, Deque, Dict, List, Optional, Set, Tuple
 
 from PyQt6.QtCore import (
-    QAbstractListModel, QModelIndex, QObject, QPoint, QRect, QSize, Qt, QUrl, pyqtSignal
+    QAbstractListModel, QEvent, QModelIndex, QObject, QPoint, QRect, QSize, Qt, QUrl, pyqtSignal
 )
 from PyQt6.QtGui import (
-    QBrush, QColor, QDesktopServices, QImage, QImageReader, QPainter, QPen, QPixmap
+    QBrush, QColor, QDesktopServices, QImage, QImageReader, QKeySequence, QPainter, QPen, QPixmap
 )
 from PyQt6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QListView, QMenu, QSlider, QStyle,
@@ -349,6 +349,7 @@ class GalleryPanel(QWidget):
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self._show_menu)
         self.view.doubleClicked.connect(lambda index: self._open(index.data(ENTRY_ROLE)))
+        self.view.installEventFilter(self)  # Ctrl+C copies every selected name
         layout.addWidget(self.view)
 
         self.retranslate()
@@ -389,6 +390,19 @@ class GalleryPanel(QWidget):
             text = self.t("gallery_all").format(count=count)
         self.lbl_count.setText(text)
 
+    def copy_selected(self) -> None:
+        """Copies the names of the selected files, one per line."""
+        entries = self._selected_entries()
+        if entries:
+            QApplication.clipboard().setText("\n".join(file_name(e.key) for e in entries))
+
+    def eventFilter(self, obj, event) -> bool:
+        # Qt's own Ctrl+C in a list view copies only the current item
+        if obj is self.view and event.type() == QEvent.Type.KeyPress and event.matches(QKeySequence.StandardKey.Copy):
+            self.copy_selected()
+            return True
+        return super().eventFilter(obj, event)
+
     def _selected_entries(self) -> List[GalleryEntry]:
         rows = sorted(index.row() for index in self.view.selectionModel().selectedIndexes())
         return [self.model.entries()[row] for row in rows]
@@ -404,6 +418,7 @@ class GalleryPanel(QWidget):
         menu = QMenu(self)
         action_open = menu.addAction(self.t("ctx_view"))
         action_copy = menu.addAction(self.t("ctx_copy_names"))
+        action_copy.setShortcut(QKeySequence(QKeySequence.StandardKey.Copy))  # shown as a hint
         menu.addSeparator()
         action_inc = menu.addAction(self.t("ctx_inc"))
         action_exc = menu.addAction(self.t("ctx_exc"))
@@ -412,7 +427,7 @@ class GalleryPanel(QWidget):
         if action == action_open:
             self._open(entries[0])
         elif action == action_copy:
-            QApplication.clipboard().setText("\n".join(file_name(e.key) for e in entries))
+            self.copy_selected()
         elif action in (action_inc, action_exc):
             for entry in entries:
                 self.add_filter_requested.emit(file_name(entry.key), action == action_inc)

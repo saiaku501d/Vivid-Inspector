@@ -137,3 +137,26 @@ def test_model_reports_loaded_thumbnails(app, tmp_path):
         assert "300 × 200 px" in index.data(Qt.ItemDataRole.ToolTipRole)
     finally:
         loader.shutdown()
+
+
+def test_ctrl_c_copies_every_selected_name(app):
+    from PyQt6.QtCore import QItemSelectionModel
+    from PyQt6.QtTest import QTest
+    from ui.components.gallery import GalleryPanel
+
+    panel = GalleryPanel(lambda key: key)
+    try:
+        panel.show_entries(
+            [GalleryEntry(f"spr_{i}.png" if i else "sub/spr_0.png", f"/missing/{i}.png", STATUS_ADDED) for i in range(5)],
+            from_selection=True,
+        )
+        panel.view.setCurrentIndex(panel.model.index(2))  # Qt's own Ctrl+C would copy only this one
+        selection = panel.view.selectionModel()
+        for row in (3, 0):
+            selection.select(panel.model.index(row), QItemSelectionModel.SelectionFlag.Select)
+
+        QTest.keyClick(panel.view, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+
+        assert QApplication.clipboard().text() == "spr_0.png\nspr_2.png\nspr_3.png"
+    finally:
+        panel.shutdown()
