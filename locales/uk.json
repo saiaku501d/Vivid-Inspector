@@ -65,5 +65,10 @@
   "prog_scan": "Сканування папок… знайдено файлів: {count}",
   "prog_hash": "Порівняння вмісту можливо перейменованих файлів: {done} з {total}",
   "msg_cancelled": "Аналіз скасовано.",
-  "err_analysis": "Аналіз не вдався:\n{error}"
+  "err_analysis": "Аналіз не вдався:\n{error}",
+  "gallery_all": "Усі файли в дереві: {count} (виберіть групу, щоб звузити)",
+  "gallery_selected": "Вибрано файлів: {count}",
+  "gallery_empty": "Немає файлів для показу",
+  "gallery_size": "Розмір:",
+  "ctx_copy_names": "📋 Копіювати імена"
 }

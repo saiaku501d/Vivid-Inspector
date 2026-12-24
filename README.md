@@ -21,6 +21,7 @@ Vivid Inspector is a desktop tool designed for managing and comparing unpacked g
 * **Powerful Filtering**: Toggle file categories on the fly and use customizable Include/Exclude text filters to focus on what matters.
 * **Seamless Workflow**: 
     * **Quick Preview**: Double-click files to open them with your default system viewer.
+    * **Gallery**: Thumbnails of the files under the selected tree groups (or of every file in the tree when nothing is selected), framed in the status colour. Select several groups with Ctrl/Shift; change the thumbnail size with the slider. Thumbnails load in the background, only for what is on screen.
     * **Context Menus**: Right-click to instantly add file names to your filter lists.
     * **Easy Export**: Copy lists to the clipboard or export specific assets to disk while preserving the structure.
 * **Version Management**: Organize your work with profiles and manage multiple version paths with support for recursive directory scanning.

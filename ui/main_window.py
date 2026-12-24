@@ -14,6 +14,9 @@ from PyQt6.QtCore import Qt, QUrl, QTimer
 
 from ui.components.filter_table import FilterTable
 from ui.components.version_dialog import VersionDialog
+from ui.components.gallery import (
+    GalleryEntry, GalleryPanel, STATUS_ADDED, STATUS_COMMON, STATUS_DELETED, STATUS_RENAMED
+)
 from ui.analysis_worker import AnalysisWorker
 from utils.i18n import LocalizationManager
 from utils.config import ConfigManager, edit_version
@@ -21,6 +24,10 @@ from core.analyzer import AnalysisResult, STAGE_HASH
 from core.file_utils import file_name, get_file_path_parts
 from core.filters import passes_filters
 from core.models import TreeNode
+
+# Tree items that stand for a file carry (key, status, old name) in this role
+FILE_ROLE = Qt.ItemDataRole.UserRole + 1
+
 
 class SpriteComparerApp(QMainWindow):
     """Main application window for the Vivid Inspector."""
@@ -267,7 +274,16 @@ class SpriteComparerApp(QMainWindow):
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.on_right_click)
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
-        right_layout.addWidget(self.tree)
+        self.tree.itemSelectionChanged.connect(self.update_gallery)
+
+        self.gallery = GalleryPanel(self.t)
+        self.gallery.add_filter_requested.connect(self.add_filter_from_gallery)
+
+        self.results_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.results_splitter.addWidget(self.tree)
+        self.results_splitter.addWidget(self.gallery)
+        self.results_splitter.setSizes([340, 510])
+        right_layout.addWidget(self.results_splitter, 1)  # results take all spare height
 
         splitter.addWidget(left_scroll)
         splitter.addWidget(right_panel)
@@ -302,6 +318,7 @@ class SpriteComparerApp(QMainWindow):
         self.cb_capital.setText(self.t("cb_capital"))
         
         self.table_include.retranslate()
+        self.gallery.retranslate()
         self.table_exclude.retranslate()
         
         self.btn_mode_tree.setText(self.t("btn_tree"))
@@ -325,6 +342,10 @@ class SpriteComparerApp(QMainWindow):
         
         self.table_include.load_dict(self.config.get("filters_in", {}))
         self.table_exclude.load_dict(self.config.get("filters_out", {}))
+        self.gallery.set_thumb_size(self.config.get("gallery_thumb_size", self.gallery.slider.value()))
+        splitter_sizes = self.config.get("results_splitter")
+        if splitter_sizes:
+            self.results_splitter.setSizes(splitter_sizes)
         self.on_profile_changed(self.combo_profile.currentText())
 
     def save_settings(self) -> None:
@@ -341,7 +362,9 @@ class SpriteComparerApp(QMainWindow):
             "profiles": profiles,
             "current_profile": self.combo_profile.currentText(),
             "filters_in": self.table_include.to_dict(),
-            "filters_out": self.table_exclude.to_dict()
+            "filters_out": self.table_exclude.to_dict(),
+            "gallery_thumb_size": self.gallery.slider.value(),
+            "results_splitter": self.results_splitter.sizes(),
         }
         self.config.save_settings(new_settings)
 
@@ -543,6 +566,7 @@ class SpriteComparerApp(QMainWindow):
 
         if worker.result is not None:
             self.analysis_data = worker.result
+            self.gallery.clear_cache()
             self.has_data = True
             self.refresh_view()
         elif worker.cancelled:
@@ -553,10 +577,12 @@ class SpriteComparerApp(QMainWindow):
             QMessageBox.warning(self, self.t("msg_err"), self.t("err_analysis").format(error=worker.error))
 
     def closeEvent(self, event) -> None:
+        self.save_settings()
         # A running QThread must not be destroyed: stop the analysis first
         if self._worker:
             self._worker.cancel()
             self._worker.wait()
+        self.gallery.shutdown()
         super().closeEvent(event)
 
     def report_missing_version(self, combo: QComboBox, message_key: str, path: str) -> None:
@@ -666,25 +692,27 @@ class SpriteComparerApp(QMainWindow):
             self.build_and_render_tree(f_del, f_add, f_com, f_ren)
         else: 
             self.show_flat_all(f_del, f_add, f_com, f_ren)
+        self.update_gallery()
             
         self.save_settings()
 
     def show_flat_all(self, f_del, f_add, f_com, f_ren):
         self.tree.clear()
         items = []
-        for f in f_com: items.append((f, "gray", str(self.analysis_data.files_new_map.get(f, "")), f))
-        for f in f_del: items.append((f, "red", str(self.analysis_data.files_old_map.get(f, "")), f))
-        for f in f_add: items.append((f, "green", str(self.analysis_data.files_new_map.get(f, "")), f))
+        for f in f_com: items.append((f, "gray", str(self.analysis_data.files_new_map.get(f, "")), f, STATUS_COMMON, None))
+        for f in f_del: items.append((f, "red", str(self.analysis_data.files_old_map.get(f, "")), f, STATUS_DELETED, None))
+        for f in f_add: items.append((f, "green", str(self.analysis_data.files_new_map.get(f, "")), f, STATUS_ADDED, None))
         
         tag = self.t("renamed_tag")
         for new_n, old_n in f_ren.items(): 
-            items.append((new_n, "#1976d2", str(self.analysis_data.files_new_map.get(new_n, "")), f"{new_n}{tag.format(old_n)}"))
+            items.append((new_n, "#1976d2", str(self.analysis_data.files_new_map.get(new_n, "")), f"{new_n}{tag.format(old_n)}", STATUS_RENAMED, old_n))
 
         items.sort(key=lambda x: x[0])
-        for f_name, color, abs_path, display_text in items:
+        for f_name, color, abs_path, display_text, status, old_n in items:
             item = QTreeWidgetItem([display_text])
             item.setForeground(0, QColor(color))
             item.setData(0, 32, abs_path)
+            item.setData(0, FILE_ROLE, (f_name, status, old_n))
             self.tree.addTopLevelItem(item)
 
     def build_and_render_tree(self, f_del, f_add, f_com, f_ren):
@@ -733,17 +761,22 @@ class SpriteComparerApp(QMainWindow):
                 if not node.children and total == 1:
                     if t_del == 1:
                         f_name, c, p = node.deleted[0], "red", str(self.analysis_data.files_old_map[node.deleted[0]])
+                        tag = (node.deleted[0], STATUS_DELETED, None)
                     elif t_add == 1:
                         f_name, c, p = node.added[0], "green", str(self.analysis_data.files_new_map[node.added[0]])
+                        tag = (node.added[0], STATUS_ADDED, None)
                     elif t_ren == 1:
                         f_name = f"{node.renamed[0][0]}{self.t('renamed_tag').format(node.renamed[0][1])}"
                         c, p = "#1976d2", str(self.analysis_data.files_new_map[node.renamed[0][0]])
+                        tag = (node.renamed[0][0], STATUS_RENAMED, node.renamed[0][1])
                     else:
                         f_name, c, p = node.common[0], "gray", str(self.analysis_data.files_new_map[node.common[0]])
+                        tag = (node.common[0], STATUS_COMMON, None)
                         
                     item = QTreeWidgetItem([f_name])
                     item.setForeground(0, QColor(c))
                     item.setData(0, 32, p)
+                    item.setData(0, FILE_ROLE, tag)
                     if isinstance(parent_widget, QTreeWidget): parent_widget.addTopLevelItem(item)
                     else: parent_widget.addChild(item)
                     return 
@@ -775,6 +808,7 @@ class SpriteComparerApp(QMainWindow):
                     it = QTreeWidgetItem([f])
                     it.setForeground(0, QColor("gray"))
                     it.setData(0, 32, str(self.analysis_data.files_new_map[f]))
+                    it.setData(0, FILE_ROLE, (f, STATUS_COMMON, None))
                     current_widget.addChild(it)
             if node.deleted:
                 tgt = current_widget
@@ -786,6 +820,7 @@ class SpriteComparerApp(QMainWindow):
                 for f in sorted(node.deleted):
                     it = QTreeWidgetItem([f]); it.setForeground(0, QColor("red"))
                     it.setData(0, 32, str(self.analysis_data.files_old_map[f]))
+                    it.setData(0, FILE_ROLE, (f, STATUS_DELETED, None))
                     tgt.addChild(it)
             if node.added:
                 tgt = current_widget
@@ -797,6 +832,7 @@ class SpriteComparerApp(QMainWindow):
                 for f in sorted(node.added):
                     it = QTreeWidgetItem([f]); it.setForeground(0, QColor("green"))
                     it.setData(0, 32, str(self.analysis_data.files_new_map[f]))
+                    it.setData(0, FILE_ROLE, (f, STATUS_ADDED, None))
                     tgt.addChild(it)
             if node.renamed:
                 tgt = current_widget
@@ -809,9 +845,37 @@ class SpriteComparerApp(QMainWindow):
                     it = QTreeWidgetItem([f"{new_n}{self.t('renamed_tag').format(old_n)}"])
                     it.setForeground(0, QColor("#1976d2"))
                     it.setData(0, 32, str(self.analysis_data.files_new_map[new_n]))
+                    it.setData(0, FILE_ROLE, (new_n, STATUS_RENAMED, old_n))
                     tgt.addChild(it)
 
         _render(self.tree, root, None, 0)
+
+    # --- GALLERY ---
+    def update_gallery(self) -> None:
+        """
+        Shows in the gallery the files under the selected tree items, in tree order,
+        or every file in the tree when nothing is selected.
+        """
+        selected = self.tree.selectedItems()
+        roots = selected or [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+
+        entries: list[GalleryEntry] = []
+        seen: set = set()
+        stack = list(reversed(roots))
+        while stack:
+            item = stack.pop()
+            tag = item.data(0, FILE_ROLE)
+            if tag:
+                key, status, old_name = tag
+                if (key, status) not in seen:
+                    seen.add((key, status))
+                    file_map = self.analysis_data.files_old_map if status == STATUS_DELETED else self.analysis_data.files_new_map
+                    entries.append(GalleryEntry(key, str(file_map.get(key, "")), status, old_name))
+            stack.extend(item.child(i) for i in reversed(range(item.childCount())))
+        self.gallery.show_entries(entries, from_selection=bool(selected))
+
+    def add_filter_from_gallery(self, name: str, include: bool) -> None:
+        (self.table_include if include else self.table_exclude).add_row(name)
 
     # --- USER ACTIONS ---
     def on_double_click(self, item, column):

@@ -65,5 +65,10 @@
   "prog_scan": "Scanning folders… {count} files found",
   "prog_hash": "Comparing contents of possibly renamed files: {done} of {total}",
   "msg_cancelled": "Analysis cancelled.",
-  "err_analysis": "The analysis failed:\n{error}"
+  "err_analysis": "The analysis failed:\n{error}",
+  "gallery_all": "All files in the tree: {count} (select a group to narrow down)",
+  "gallery_selected": "Selected files: {count}",
+  "gallery_empty": "No files to show",
+  "gallery_size": "Size:",
+  "ctx_copy_names": "📋 Copy names"
 }
