@@ -2,16 +2,16 @@ import os
 import shutil
 from pathlib import Path
 
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
     QPushButton, QLabel, QFileDialog, QTreeWidget, 
     QTreeWidgetItem, QTreeWidgetItemIterator, QMessageBox, QCheckBox, QGroupBox,
     QSplitter, QSpacerItem, QSizePolicy, QComboBox, QScrollArea, QInputDialog,
     QMenu, QFrame, QApplication, QProgressBar
 )
-from PyQt6.QtGui import QColor, QDesktopServices, QKeySequence
-from PyQt6.QtCore import QEvent
-from PyQt6.QtCore import Qt, QUrl, QTimer
+from PySide6.QtGui import QColor, QDesktopServices, QKeySequence
+from PySide6.QtCore import QEvent
+from PySide6.QtCore import Qt, QUrl, QTimer
 
 from ui.components.filter_table import FilterTable
 from ui.components.version_dialog import VersionDialog

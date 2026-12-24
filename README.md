@@ -34,7 +34,14 @@ Vivid Inspector is a desktop tool designed for managing and comparing unpacked g
 2. Run the app: `python main.py`
 3. Run the tests: `python -m pytest`
 
+### Building the app
+1. Install the build dependencies: `pip install -r requirements-build.txt`
+2. Build: `pyinstaller --noconfirm VividInspector.spec`
+3. The app is in `dist/VividInspector` (`VividInspector.exe` on Windows); zip that folder to share it.
+
+GitHub Actions runs the tests on Windows and Linux for every pull request and builds the Windows app. Pushing a tag such as `v2026.12.24` also publishes a release with `VividInspector-windows.zip`; the build can also be started by hand from the Actions tab.
+
 ## License
 The source code is released under the [MIT License](LICENSE).
 
-The app currently uses PyQt6, which is licensed under the GPL v3; builds that include it are therefore covered by the GPL. Moving to PySide6 (LGPL) is planned so that builds can be distributed under the MIT License as well.
+Builds include Qt for Python (PySide6) under the LGPL v3 and other third-party components; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

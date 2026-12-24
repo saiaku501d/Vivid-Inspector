@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Callable, Dict
 
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QWidget
 )

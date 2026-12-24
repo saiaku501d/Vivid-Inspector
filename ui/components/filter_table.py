@@ -1,11 +1,11 @@
 import json
 from typing import Callable, List, Dict, Any
 
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, 
     QCheckBox, QLineEdit, QScrollArea, QApplication
 )
-from PyQt6.QtCore import Qt
+from PySide6.QtCore import Qt
 
 class FilterTable(QWidget):
     """

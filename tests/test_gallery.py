@@ -5,9 +5,9 @@ import time
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PyQt6.QtCore import QSize, Qt
-from PyQt6.QtGui import QColor, QImage
-from PyQt6.QtWidgets import QApplication
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor, QImage
+from PySide6.QtWidgets import QApplication
 
 from ui.components.gallery import (
     ENTRY_ROLE, GalleryEntry, GalleryModel, STATUS_ADDED, Thumbnail, ThumbnailLoader,
@@ -140,8 +140,8 @@ def test_model_reports_loaded_thumbnails(app, tmp_path):
 
 
 def test_ctrl_c_copies_every_selected_name(app):
-    from PyQt6.QtCore import QItemSelectionModel
-    from PyQt6.QtTest import QTest
+    from PySide6.QtCore import QItemSelectionModel
+    from PySide6.QtTest import QTest
     from ui.components.gallery import GalleryPanel
 
     panel = GalleryPanel(lambda key: key)

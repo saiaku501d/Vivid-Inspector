@@ -5,13 +5,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Deque, Dict, List, Optional, Set, Tuple
 
-from PyQt6.QtCore import (
-    QAbstractListModel, QEvent, QModelIndex, QObject, QPoint, QRect, QSize, Qt, QUrl, pyqtSignal
+from PySide6.QtCore import (
+    QAbstractListModel, QEvent, QModelIndex, QObject, QPoint, QRect, QSize, Qt, QUrl, Signal
 )
-from PyQt6.QtGui import (
+from PySide6.QtGui import (
     QBrush, QColor, QDesktopServices, QImage, QImageReader, QKeySequence, QPainter, QPen, QPixmap
 )
-from PyQt6.QtWidgets import (
+from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QListView, QMenu, QSlider, QStyle,
     QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget
 )
@@ -84,7 +84,7 @@ class ThumbnailLoader(QObject):
     come back into view.
     """
 
-    ready = pyqtSignal(str, int)  # path, bucket
+    ready = Signal(str, int)  # path, bucket
 
     MAX_WAITING = 300
     CACHE_BYTES = 160 * 1024 * 1024
@@ -308,8 +308,8 @@ class GalleryPanel(QWidget):
     """
 
     # (file name, True for include / False for exclude)
-    add_filter_requested = pyqtSignal(str, bool)
-    thumb_size_changed = pyqtSignal(int)
+    add_filter_requested = Signal(str, bool)
+    thumb_size_changed = Signal(int)
 
     def __init__(self, translation_func: Callable[[str], str]):
         super().__init__()

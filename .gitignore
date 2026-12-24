@@ -22,3 +22,7 @@ Thumbs.db
 # Cache of file hashes, kept next to the settings
 hash_cache.json
 hash_cache.json.tmp
+
+# PyInstaller
+build/
+dist/
