@@ -33,3 +33,8 @@ Vivid Inspector is a desktop tool designed for managing and comparing unpacked g
 1. Create a virtual environment and install the dependencies: `pip install -r requirements-dev.txt`
 2. Run the app: `python main.py`
 3. Run the tests: `python -m pytest`
+
+## License
+The source code is released under the [MIT License](LICENSE).
+
+The app currently uses PyQt6, which is licensed under the GPL v3; builds that include it are therefore covered by the GPL. Moving to PySide6 (LGPL) is planned so that builds can be distributed under the MIT License as well.
