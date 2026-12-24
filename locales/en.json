@@ -61,5 +61,9 @@
   "err_v_name_taken": "A version with this name already exists.",
   "err_v_path_missing": "This folder does not exist.",
   "btn_cancel": "Cancel",
-  "btn_close": "Close"
+  "btn_close": "Close",
+  "prog_scan": "Scanning folders… {count} files found",
+  "prog_hash": "Comparing contents of possibly renamed files: {done} of {total}",
+  "msg_cancelled": "Analysis cancelled.",
+  "err_analysis": "The analysis failed:\n{error}"
 }

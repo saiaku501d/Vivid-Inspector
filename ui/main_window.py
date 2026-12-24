@@ -7,16 +7,17 @@ from PyQt6.QtWidgets import (
     QPushButton, QLabel, QFileDialog, QTreeWidget, 
     QTreeWidgetItem, QMessageBox, QCheckBox, QGroupBox,
     QSplitter, QSpacerItem, QSizePolicy, QComboBox, QScrollArea, QInputDialog,
-    QMenu, QFrame, QApplication
+    QMenu, QFrame, QApplication, QProgressBar
 )
 from PyQt6.QtGui import QColor, QDesktopServices
-from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtCore import Qt, QUrl, QTimer
 
 from ui.components.filter_table import FilterTable
 from ui.components.version_dialog import VersionDialog
+from ui.analysis_worker import AnalysisWorker
 from utils.i18n import LocalizationManager
 from utils.config import ConfigManager, edit_version
-from core.analyzer import AssetAnalyzer, AnalysisResult
+from core.analyzer import AnalysisResult, STAGE_HASH
 from core.file_utils import file_name, get_file_path_parts
 from core.filters import passes_filters
 from core.models import TreeNode
@@ -41,6 +42,13 @@ class SpriteComparerApp(QMainWindow):
         self.display_mode = "tree"
         
         self.analysis_data = AnalysisResult()
+        self._worker: AnalysisWorker | None = None
+
+        # Typing in a filter refreshes the view once the user pauses
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(250)
+        self._refresh_timer.timeout.connect(self.refresh_view)
 
         self.resize(1250, 850)
         self.setup_ui()
@@ -50,7 +58,8 @@ class SpriteComparerApp(QMainWindow):
         self._is_loading_settings = False
         if self.path_old and Path(self.path_old).exists():
             if self.is_single_mode or (self.path_new and Path(self.path_new).exists()):
-                self.compare_folders()
+                # Start once the event loop runs, so the window appears first
+                QTimer.singleShot(0, self.compare_folders)
 
     def t(self, key: str) -> str:
         """Helper to get translated strings."""
@@ -154,7 +163,10 @@ class SpriteComparerApp(QMainWindow):
         action_layout = QHBoxLayout()
         self.btn_compare = QPushButton()
         self.btn_compare.setMinimumHeight(40)
-        self.btn_compare.setStyleSheet("font-weight: bold; background-color: #2b78e4; color: white;")
+        self.btn_compare.setStyleSheet(
+            "QPushButton { font-weight: bold; background-color: #2b78e4; color: white; }"
+            "QPushButton:disabled { background-color: #a9c4ee; color: #eef3fb; }"
+        )
         self.btn_compare.clicked.connect(self.compare_folders)
         action_layout.addWidget(self.btn_compare)
         left_layout.addLayout(action_layout)
@@ -188,8 +200,8 @@ class SpriteComparerApp(QMainWindow):
         filter_layout.addWidget(self.cb_capital)
         filter_layout.addSpacing(10)
         
-        self.table_include = FilterTable(self.t, "tbl_inc", self.refresh_view)
-        self.table_exclude = FilterTable(self.t, "tbl_exc", self.refresh_view)
+        self.table_include = FilterTable(self.t, "tbl_inc", self.schedule_refresh)
+        self.table_exclude = FilterTable(self.t, "tbl_exc", self.schedule_refresh)
         filter_layout.addWidget(self.table_include)
         filter_layout.addSpacing(15)
         filter_layout.addWidget(self.table_exclude)
@@ -213,6 +225,19 @@ class SpriteComparerApp(QMainWindow):
         stats_layout.addWidget(self.label_summary)
         stats_layout.setContentsMargins(0, 0, 0, 10) 
         right_layout.addLayout(stats_layout)
+
+        progress_layout = QHBoxLayout()
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setTextVisible(False)
+        self.btn_cancel_analysis = QPushButton()
+        self.btn_cancel_analysis.clicked.connect(self.cancel_analysis)
+        progress_layout.addWidget(self.progress_bar)
+        progress_layout.addWidget(self.btn_cancel_analysis)
+        self.progress_widget = QWidget()
+        self.progress_widget.setLayout(progress_layout)
+        progress_layout.setContentsMargins(0, 0, 0, 10)
+        self.progress_widget.hide()
+        right_layout.addWidget(self.progress_widget)
 
         tree_tools = QHBoxLayout()
         self.btn_mode_tree = QPushButton()
@@ -265,6 +290,7 @@ class SpriteComparerApp(QMainWindow):
         self.btn_edit_v2.setToolTip(self.t("tip_edit_v"))
         
         self.btn_compare.setText(self.t("btn_analyze"))
+        self.btn_cancel_analysis.setText(self.t("btn_cancel"))
         
         self.group_states.setTitle(self.t("grp_types"))
         self.cb_state_del.setText(self.t("cb_del"))
@@ -460,7 +486,9 @@ class SpriteComparerApp(QMainWindow):
 
     # --- FILE ANALYSIS ---
     def compare_folders(self):
-        """Triggers the directory comparison using the AssetAnalyzer core module."""
+        """Starts the directory comparison in the background."""
+        if self._worker:
+            return  # an analysis is already running
         self.update_internal_paths()
         self.save_settings()
         
@@ -474,15 +502,62 @@ class SpriteComparerApp(QMainWindow):
             self.report_missing_version(self.combo_v2, "err_no_v2", self.path_new)
             return
 
-        self.label_summary.setText(f"<b>{self.t('msg_wait')}</b>")
-        QApplication.processEvents()
-
-        # Delegate the actual heavy lifting to the core logic module
+        # Delegate the actual heavy lifting to the core logic module, off the UI thread
         compare_path = None if self.is_single_mode else self.path_new
-        self.analysis_data = AssetAnalyzer.analyze(self.path_old, compare_path)
+        self._worker = AnalysisWorker(self.path_old, compare_path, self)
+        self._worker.progress.connect(self.on_analysis_progress)
+        self._worker.finished.connect(self.on_analysis_finished)
+        self.set_busy(True)
+        self.label_summary.setText(f"<b>{self.t('msg_wait')}</b>")
+        self._worker.start()
 
-        self.has_data = True
-        self.refresh_view() 
+    def set_busy(self, busy: bool) -> None:
+        """Locks the controls that would change or use the analysis while it runs."""
+        for widget in (self.group_profile, self.group_paths, self.btn_compare, self.btn_copy_export):
+            widget.setEnabled(not busy)
+        self.progress_bar.setRange(0, 0)  # busy indicator until the first progress report
+        self.btn_cancel_analysis.setEnabled(True)
+        self.progress_widget.setVisible(busy)
+
+    def on_analysis_progress(self, stage: str, done: int, total: int) -> None:
+        if stage == STAGE_HASH and total:
+            self.progress_bar.setRange(0, total)
+            self.progress_bar.setValue(done)
+            text = self.t("prog_hash").format(done=done, total=total)
+        else:
+            self.progress_bar.setRange(0, 0)
+            text = self.t("prog_scan").format(count=done)
+        self.label_summary.setText(f"<b>{text}</b>")
+
+    def cancel_analysis(self) -> None:
+        if self._worker:
+            self._worker.cancel()
+            self.btn_cancel_analysis.setEnabled(False)
+
+    def on_analysis_finished(self) -> None:
+        worker, self._worker = self._worker, None
+        if worker is None:
+            return
+        worker.deleteLater()
+        self.set_busy(False)
+
+        if worker.result is not None:
+            self.analysis_data = worker.result
+            self.has_data = True
+            self.refresh_view()
+        elif worker.cancelled:
+            self.refresh_view()  # back to the previous result, if any
+            self.label_summary.setText(f"{self.label_summary.text()}<p><i>{self.t('msg_cancelled')}</i></p>")
+        else:
+            self.refresh_view()
+            QMessageBox.warning(self, self.t("msg_err"), self.t("err_analysis").format(error=worker.error))
+
+    def closeEvent(self, event) -> None:
+        # A running QThread must not be destroyed: stop the analysis first
+        if self._worker:
+            self._worker.cancel()
+            self._worker.wait()
+        super().closeEvent(event)
 
     def report_missing_version(self, combo: QComboBox, message_key: str, path: str) -> None:
         """
@@ -526,8 +601,14 @@ class SpriteComparerApp(QMainWindow):
         self.btn_mode_list.setChecked(mode == "list")
         self.refresh_view()
 
+    def schedule_refresh(self) -> None:
+        """Refreshes the view after a short pause, so typing does not rebuild it on every key."""
+        self._refresh_timer.start()
+
     def refresh_view(self):
         if self._is_loading_settings: return 
+        self._refresh_timer.stop()
+        if self._worker: return  # the view is refreshed when the analysis ends
         if not self.has_data:
             self.label_summary.setText(f"<b>{self.t('lbl_waiting')}</b>")
             return

@@ -16,6 +16,7 @@ Vivid Inspector is a desktop tool designed for managing and comparing unpacked g
 
 ## Key Features
 * **Flexible Analysis**: Work with single directories or compare two asset versions (automatically detects Added, Deleted, Common, and Renamed files).
+* **Responsive on Large Folders**: The analysis runs in the background with a progress bar and can be cancelled. Only files whose size matches a file on the other side are read to detect renames.
 * **Smart Virtual Tree**: Generates an intuitive hierarchical view based on file name prefixes (using `_` as a delimiter). Files are matched by name across folders; when several files share a name, they are shown with their relative path.
 * **Powerful Filtering**: Toggle file categories on the fly and use customizable Include/Exclude text filters to focus on what matters.
 * **Seamless Workflow**: 

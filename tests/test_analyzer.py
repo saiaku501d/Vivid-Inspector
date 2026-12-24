@@ -119,3 +119,71 @@ def test_single_mode(dirs):
 def test_missing_base_path_returns_empty_result(tmp_path):
     r = AssetAnalyzer.analyze(str(tmp_path / "missing"))
     assert r.common_files == set() and r.files_old_map == {}
+
+
+def test_only_files_with_a_matching_size_are_hashed(dirs, monkeypatch):
+    old, new = dirs
+    write(old, "gone_small.png", "1")
+    write(old, "gone_same.png", "abcd")
+    write(new, "added_big.png", "123456789")
+    write(new, "renamed.png", "abcd")
+    hashed = []
+    import core.analyzer as analyzer
+    real_hash = analyzer.get_file_hash
+    monkeypatch.setattr(analyzer, "get_file_hash", lambda p: hashed.append(Path(p).name) or real_hash(p))
+
+    r = AssetAnalyzer.analyze(str(old), str(new))
+
+    assert sorted(hashed) == ["gone_same.png", "renamed.png"]
+    assert r.renamed_files == {"renamed.png": "gone_same.png"}
+    assert r.deleted_files == {"gone_small.png"}
+    assert r.added_files == {"added_big.png"}
+
+
+def test_same_size_different_content_is_not_a_rename(dirs):
+    old, new = dirs
+    write(old, "a.png", "abcd")
+    write(new, "b.png", "wxyz")
+
+    r = AssetAnalyzer.analyze(str(old), str(new))
+
+    assert r.renamed_files == {}
+    assert r.deleted_files == {"a.png"} and r.added_files == {"b.png"}
+
+
+def test_progress_reports_scan_and_hash(dirs):
+    from core.analyzer import STAGE_HASH, STAGE_SCAN
+    old, new = dirs
+    write(old, "a.png", "same")
+    write(old, "sub/b.png", "x")
+    write(new, "c.png", "same")
+    events = []
+
+    AssetAnalyzer.analyze(str(old), str(new), progress=lambda *e: events.append(e))
+
+    scans = [done for stage, done, total in events if stage == STAGE_SCAN]
+    assert scans == [1, 2, 3]  # files found so far, across both folders
+    assert [e for e in events if e[0] == STAGE_HASH] == [(STAGE_HASH, 1, 2), (STAGE_HASH, 2, 2)]
+
+
+def test_cancel_stops_the_analysis(dirs):
+    from core.analyzer import AnalysisCancelled
+    old, new = dirs
+    write(old, "a.png", "1")
+    write(new, "b.png", "2")
+
+    with pytest.raises(AnalysisCancelled):
+        AssetAnalyzer.analyze(str(old), str(new), should_cancel=lambda: True)
+
+
+def test_symlinked_folders_are_not_followed(dirs):
+    old, new = dirs
+    write(old, "real/a.png", "1")
+    try:
+        (old / "link").symlink_to(old / "real", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+    r = AssetAnalyzer.analyze(str(old))
+
+    assert r.common_files == {"a.png"}
