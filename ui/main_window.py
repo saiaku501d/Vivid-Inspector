@@ -5,19 +5,32 @@ from pathlib import Path
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
     QPushButton, QLabel, QFileDialog, QTreeWidget, 
-    QTreeWidgetItem, QMessageBox, QCheckBox, QGroupBox,
+    QTreeWidgetItem, QTreeWidgetItemIterator, QMessageBox, QCheckBox, QGroupBox,
     QSplitter, QSpacerItem, QSizePolicy, QComboBox, QScrollArea, QInputDialog,
-    QMenu, QFrame, QApplication
+    QMenu, QFrame, QApplication, QProgressBar
 )
-from PyQt6.QtGui import QColor, QDesktopServices
-from PyQt6.QtCore import Qt, QUrl
+from PyQt6.QtGui import QColor, QDesktopServices, QKeySequence
+from PyQt6.QtCore import QEvent
+from PyQt6.QtCore import Qt, QUrl, QTimer
 
 from ui.components.filter_table import FilterTable
+from ui.components.version_dialog import VersionDialog
+from ui.components.gallery import (
+    GalleryEntry, GalleryPanel, STATUS_ADDED, STATUS_COMMON, STATUS_DELETED, STATUS_RENAMED
+)
+from ui.analysis_worker import AnalysisWorker
 from utils.i18n import LocalizationManager
-from utils.config import ConfigManager
-from core.analyzer import AssetAnalyzer, AnalysisResult
-from core.file_utils import get_file_path_parts
+from utils.config import ConfigManager, edit_version
+from core.analyzer import AnalysisResult, STAGE_HASH
+from core.file_utils import OTHER_GROUP, file_name, get_file_path_parts
+from core.filters import passes_filters
 from core.models import TreeNode
+
+# Tree items that stand for a file carry (key, status, old name) in this role
+FILE_ROLE = Qt.ItemDataRole.UserRole + 1
+# Tree items that stand for a name group carry their own part of the name in this role
+GROUP_ROLE = Qt.ItemDataRole.UserRole + 2
+
 
 class SpriteComparerApp(QMainWindow):
     """Main application window for the Vivid Inspector."""
@@ -39,6 +52,13 @@ class SpriteComparerApp(QMainWindow):
         self.display_mode = "tree"
         
         self.analysis_data = AnalysisResult()
+        self._worker: AnalysisWorker | None = None
+
+        # Typing in a filter refreshes the view once the user pauses
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(250)
+        self._refresh_timer.timeout.connect(self.refresh_view)
 
         self.resize(1250, 850)
         self.setup_ui()
@@ -48,7 +68,8 @@ class SpriteComparerApp(QMainWindow):
         self._is_loading_settings = False
         if self.path_old and Path(self.path_old).exists():
             if self.is_single_mode or (self.path_new and Path(self.path_new).exists()):
-                self.compare_folders()
+                # Start once the event loop runs, so the window appears first
+                QTimer.singleShot(0, self.compare_folders)
 
     def t(self, key: str) -> str:
         """Helper to get translated strings."""
@@ -126,16 +147,25 @@ class SpriteComparerApp(QMainWindow):
         layout_old = QHBoxLayout()
         self.lbl_v1 = QLabel()
         self.combo_v1 = QComboBox()
+        self.btn_edit_v1 = QPushButton("✏️")
         layout_old.addWidget(self.lbl_v1)
         layout_old.addWidget(self.combo_v1)
+        layout_old.addWidget(self.btn_edit_v1)
         paths_layout.addLayout(layout_old)
         
         layout_new = QHBoxLayout()
         self.lbl_v2 = QLabel()
         self.combo_v2 = QComboBox()
+        self.btn_edit_v2 = QPushButton("✏️")
         layout_new.addWidget(self.lbl_v2)
         layout_new.addWidget(self.combo_v2)
+        layout_new.addWidget(self.btn_edit_v2)
         paths_layout.addLayout(layout_new)
+
+        for combo, btn in ((self.combo_v1, self.btn_edit_v1), (self.combo_v2, self.btn_edit_v2)):
+            btn.setFixedWidth(35)
+            btn.clicked.connect(lambda _, c=combo: self.edit_selected_version(c))
+            combo.currentIndexChanged.connect(self.update_edit_buttons)
         
         self.group_paths.setLayout(paths_layout)
         left_layout.addWidget(self.group_paths)
@@ -143,7 +173,10 @@ class SpriteComparerApp(QMainWindow):
         action_layout = QHBoxLayout()
         self.btn_compare = QPushButton()
         self.btn_compare.setMinimumHeight(40)
-        self.btn_compare.setStyleSheet("font-weight: bold; background-color: #2b78e4; color: white;")
+        self.btn_compare.setStyleSheet(
+            "QPushButton { font-weight: bold; background-color: #2b78e4; color: white; }"
+            "QPushButton:disabled { background-color: #a9c4ee; color: #eef3fb; }"
+        )
         self.btn_compare.clicked.connect(self.compare_folders)
         action_layout.addWidget(self.btn_compare)
         left_layout.addLayout(action_layout)
@@ -177,8 +210,8 @@ class SpriteComparerApp(QMainWindow):
         filter_layout.addWidget(self.cb_capital)
         filter_layout.addSpacing(10)
         
-        self.table_include = FilterTable(self.t, "tbl_inc", self.refresh_view)
-        self.table_exclude = FilterTable(self.t, "tbl_exc", self.refresh_view)
+        self.table_include = FilterTable(self.t, "tbl_inc", self.schedule_refresh)
+        self.table_exclude = FilterTable(self.t, "tbl_exc", self.schedule_refresh)
         filter_layout.addWidget(self.table_include)
         filter_layout.addSpacing(15)
         filter_layout.addWidget(self.table_exclude)
@@ -202,6 +235,19 @@ class SpriteComparerApp(QMainWindow):
         stats_layout.addWidget(self.label_summary)
         stats_layout.setContentsMargins(0, 0, 0, 10) 
         right_layout.addLayout(stats_layout)
+
+        progress_layout = QHBoxLayout()
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setTextVisible(False)
+        self.btn_cancel_analysis = QPushButton()
+        self.btn_cancel_analysis.clicked.connect(self.cancel_analysis)
+        progress_layout.addWidget(self.progress_bar)
+        progress_layout.addWidget(self.btn_cancel_analysis)
+        self.progress_widget = QWidget()
+        self.progress_widget.setLayout(progress_layout)
+        progress_layout.setContentsMargins(0, 0, 0, 10)
+        self.progress_widget.hide()
+        right_layout.addWidget(self.progress_widget)
 
         tree_tools = QHBoxLayout()
         self.btn_mode_tree = QPushButton()
@@ -231,7 +277,17 @@ class SpriteComparerApp(QMainWindow):
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self.on_right_click)
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
-        right_layout.addWidget(self.tree)
+        self.tree.itemSelectionChanged.connect(self.update_gallery)
+        self.tree.installEventFilter(self)  # Ctrl+C copies the full paths of the selection
+
+        self.gallery = GalleryPanel(self.t)
+        self.gallery.add_filter_requested.connect(self.add_filter_from_gallery)
+
+        self.results_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.results_splitter.addWidget(self.tree)
+        self.results_splitter.addWidget(self.gallery)
+        self.results_splitter.setSizes([340, 510])
+        right_layout.addWidget(self.results_splitter, 1)  # results take all spare height
 
         splitter.addWidget(left_scroll)
         splitter.addWidget(right_panel)
@@ -250,8 +306,11 @@ class SpriteComparerApp(QMainWindow):
         self.btn_del_version.setText(self.t("btn_del_v"))
         self.lbl_v1.setText(self.t("lbl_v1"))
         self.lbl_v2.setText(self.t("lbl_v2"))
+        self.btn_edit_v1.setToolTip(self.t("tip_edit_v"))
+        self.btn_edit_v2.setToolTip(self.t("tip_edit_v"))
         
         self.btn_compare.setText(self.t("btn_analyze"))
+        self.btn_cancel_analysis.setText(self.t("btn_cancel"))
         
         self.group_states.setTitle(self.t("grp_types"))
         self.cb_state_del.setText(self.t("cb_del"))
@@ -263,6 +322,7 @@ class SpriteComparerApp(QMainWindow):
         self.cb_capital.setText(self.t("cb_capital"))
         
         self.table_include.retranslate()
+        self.gallery.retranslate()
         self.table_exclude.retranslate()
         
         self.btn_mode_tree.setText(self.t("btn_tree"))
@@ -286,6 +346,10 @@ class SpriteComparerApp(QMainWindow):
         
         self.table_include.load_dict(self.config.get("filters_in", {}))
         self.table_exclude.load_dict(self.config.get("filters_out", {}))
+        self.gallery.set_thumb_size(self.config.get("gallery_thumb_size", self.gallery.slider.value()))
+        splitter_sizes = self.config.get("results_splitter")
+        if splitter_sizes:
+            self.results_splitter.setSizes(splitter_sizes)
         self.on_profile_changed(self.combo_profile.currentText())
 
     def save_settings(self) -> None:
@@ -302,7 +366,9 @@ class SpriteComparerApp(QMainWindow):
             "profiles": profiles,
             "current_profile": self.combo_profile.currentText(),
             "filters_in": self.table_include.to_dict(),
-            "filters_out": self.table_exclude.to_dict()
+            "filters_out": self.table_exclude.to_dict(),
+            "gallery_thumb_size": self.gallery.slider.value(),
+            "results_splitter": self.results_splitter.sizes(),
         }
         self.config.save_settings(new_settings)
 
@@ -394,7 +460,35 @@ class SpriteComparerApp(QMainWindow):
             
         self.combo_v1.blockSignals(False)
         self.combo_v2.blockSignals(False)
+        self.update_edit_buttons()
         self.update_internal_paths()
+
+    def update_edit_buttons(self):
+        """Enables the edit buttons only when their combo box holds a version."""
+        self.btn_edit_v1.setEnabled(bool(self.combo_v1.currentText()))
+        self.btn_edit_v2.setEnabled(self.combo_v2.currentIndex() > 0)  # index 0 is the "none" mode
+
+    def edit_selected_version(self, combo: QComboBox) -> bool:
+        """
+        Opens the edit dialog for the version selected in the given combo box.
+
+        Returns:
+            bool: True if the version was changed.
+        """
+        name = combo.currentText()
+        prof = self.config.get("profiles", {}).get(self.current_profile_name)
+        if not prof or name not in prof.get("versions", {}):
+            return False
+
+        dialog = VersionDialog(self, self.t, prof["versions"], name)
+        if dialog.exec() != VersionDialog.DialogCode.Accepted:
+            return False
+
+        self.save_settings()  # store the current selections before they are renamed
+        edit_version(prof, name, dialog.name(), dialog.path())
+        self.update_version_combos()
+        self.save_settings()
+        return True
 
     def update_internal_paths(self):
         prof = self.config.get("profiles")[self.current_profile_name]
@@ -419,23 +513,99 @@ class SpriteComparerApp(QMainWindow):
 
     # --- FILE ANALYSIS ---
     def compare_folders(self):
-        """Triggers the directory comparison using the AssetAnalyzer core module."""
+        """Starts the directory comparison in the background."""
+        if self._worker:
+            return  # an analysis is already running
         self.update_internal_paths()
         self.save_settings()
         
-        if not self.path_old or not Path(self.path_old).exists():
-            QMessageBox.warning(self, self.t("msg_err"), self.t("err_no_v1"))
+        if not self.combo_v1.currentText():
+            QMessageBox.warning(self, self.t("msg_err"), self.t("err_no_versions"))
+            return
+        if not Path(self.path_old).is_dir():
+            self.report_missing_version(self.combo_v1, "err_no_v1", self.path_old)
+            return
+        if not self.is_single_mode and not Path(self.path_new).is_dir():
+            self.report_missing_version(self.combo_v2, "err_no_v2", self.path_new)
             return
 
-        self.label_summary.setText(f"<b>{self.t('msg_wait')}</b>")
-        QApplication.processEvents()
-
-        # Delegate the actual heavy lifting to the core logic module
+        # Delegate the actual heavy lifting to the core logic module, off the UI thread
         compare_path = None if self.is_single_mode else self.path_new
-        self.analysis_data = AssetAnalyzer.analyze(self.path_old, compare_path)
+        self._worker = AnalysisWorker(self.path_old, compare_path, self)
+        self._worker.progress.connect(self.on_analysis_progress)
+        self._worker.finished.connect(self.on_analysis_finished)
+        self.set_busy(True)
+        self.label_summary.setText(f"<b>{self.t('msg_wait')}</b>")
+        self._worker.start()
 
-        self.has_data = True
-        self.refresh_view() 
+    def set_busy(self, busy: bool) -> None:
+        """Locks the controls that would change or use the analysis while it runs."""
+        for widget in (self.group_profile, self.group_paths, self.btn_compare, self.btn_copy_export):
+            widget.setEnabled(not busy)
+        self.progress_bar.setRange(0, 0)  # busy indicator until the first progress report
+        self.btn_cancel_analysis.setEnabled(True)
+        self.progress_widget.setVisible(busy)
+
+    def on_analysis_progress(self, stage: str, done: int, total: int) -> None:
+        if stage == STAGE_HASH and total:
+            self.progress_bar.setRange(0, total)
+            self.progress_bar.setValue(done)
+            text = self.t("prog_hash").format(done=done, total=total)
+        else:
+            self.progress_bar.setRange(0, 0)
+            text = self.t("prog_scan").format(count=done)
+        self.label_summary.setText(f"<b>{text}</b>")
+
+    def cancel_analysis(self) -> None:
+        if self._worker:
+            self._worker.cancel()
+            self.btn_cancel_analysis.setEnabled(False)
+
+    def on_analysis_finished(self) -> None:
+        worker, self._worker = self._worker, None
+        if worker is None:
+            return
+        worker.deleteLater()
+        self.set_busy(False)
+
+        if worker.result is not None:
+            self.analysis_data = worker.result
+            self.gallery.clear_cache()
+            self.has_data = True
+            self.refresh_view()
+        elif worker.cancelled:
+            self.refresh_view()  # back to the previous result, if any
+            self.label_summary.setText(f"{self.label_summary.text()}<p><i>{self.t('msg_cancelled')}</i></p>")
+        else:
+            self.refresh_view()
+            QMessageBox.warning(self, self.t("msg_err"), self.t("err_analysis").format(error=worker.error))
+
+    def closeEvent(self, event) -> None:
+        self.save_settings()
+        # A running QThread must not be destroyed: stop the analysis first
+        if self._worker:
+            self._worker.cancel()
+            self._worker.wait()
+        self.gallery.shutdown()
+        super().closeEvent(event)
+
+    def report_missing_version(self, combo: QComboBox, message_key: str, path: str) -> None:
+        """
+        Tells the user which version's folder is missing and where it was expected,
+        and offers to fix the path. A fixed path restarts the analysis.
+        """
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(self.t("msg_err"))
+        box.setText(self.t(message_key).format(name=combo.currentText()))
+        box.setInformativeText(self.t("err_missing_hint").format(path=path or self.t("path_not_set")))
+        btn_fix = box.addButton(self.t("btn_fix_path"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(self.t("btn_close"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(btn_fix)
+        box.exec()
+
+        if box.clickedButton() == btn_fix and self.edit_selected_version(combo):
+            self.compare_folders()
 
     # --- VIEW RENDERING ---
     def get_filtered_files(self, file_collection) -> set | dict:
@@ -445,16 +615,9 @@ class SpriteComparerApp(QMainWindow):
         cap_filter = self.cb_capital.isChecked()
 
         for f in file_collection:
-            name_to_check = f.lower() 
-            if cap_filter:
-                parts = f.split('_')
-                if len(parts) < 2 or not parts[1] or not parts[1][0].isupper(): 
-                    continue
-            if exc_filters and any(exc in name_to_check for exc in exc_filters): 
+            if not passes_filters(f, inc_filters, exc_filters, cap_filter):
                 continue
-            if inc_filters and not any(inc in name_to_check for inc in inc_filters): 
-                continue
-            
+
             if isinstance(filtered, set): 
                 filtered.add(f)
             else: 
@@ -468,8 +631,14 @@ class SpriteComparerApp(QMainWindow):
         self.btn_mode_list.setChecked(mode == "list")
         self.refresh_view()
 
+    def schedule_refresh(self) -> None:
+        """Refreshes the view after a short pause, so typing does not rebuild it on every key."""
+        self._refresh_timer.start()
+
     def refresh_view(self):
         if self._is_loading_settings: return 
+        self._refresh_timer.stop()
+        if self._worker: return  # the view is refreshed when the analysis ends
         if not self.has_data:
             self.label_summary.setText(f"<b>{self.t('lbl_waiting')}</b>")
             return
@@ -527,25 +696,27 @@ class SpriteComparerApp(QMainWindow):
             self.build_and_render_tree(f_del, f_add, f_com, f_ren)
         else: 
             self.show_flat_all(f_del, f_add, f_com, f_ren)
+        self.update_gallery()
             
         self.save_settings()
 
     def show_flat_all(self, f_del, f_add, f_com, f_ren):
         self.tree.clear()
         items = []
-        for f in f_com: items.append((f, "gray", str(self.analysis_data.files_new_map.get(f, "")), f))
-        for f in f_del: items.append((f, "red", str(self.analysis_data.files_old_map.get(f, "")), f))
-        for f in f_add: items.append((f, "green", str(self.analysis_data.files_new_map.get(f, "")), f))
+        for f in f_com: items.append((f, "gray", str(self.analysis_data.files_new_map.get(f, "")), f, STATUS_COMMON, None))
+        for f in f_del: items.append((f, "red", str(self.analysis_data.files_old_map.get(f, "")), f, STATUS_DELETED, None))
+        for f in f_add: items.append((f, "green", str(self.analysis_data.files_new_map.get(f, "")), f, STATUS_ADDED, None))
         
         tag = self.t("renamed_tag")
         for new_n, old_n in f_ren.items(): 
-            items.append((new_n, "#1976d2", str(self.analysis_data.files_new_map.get(new_n, "")), f"{new_n}{tag.format(old_n)}"))
+            items.append((new_n, "#1976d2", str(self.analysis_data.files_new_map.get(new_n, "")), f"{new_n}{tag.format(old_n)}", STATUS_RENAMED, old_n))
 
         items.sort(key=lambda x: x[0])
-        for f_name, color, abs_path, display_text in items:
+        for f_name, color, abs_path, display_text, status, old_n in items:
             item = QTreeWidgetItem([display_text])
             item.setForeground(0, QColor(color))
             item.setData(0, 32, abs_path)
+            item.setData(0, FILE_ROLE, (f_name, status, old_n))
             self.tree.addTopLevelItem(item)
 
     def build_and_render_tree(self, f_del, f_add, f_com, f_ren):
@@ -594,17 +765,22 @@ class SpriteComparerApp(QMainWindow):
                 if not node.children and total == 1:
                     if t_del == 1:
                         f_name, c, p = node.deleted[0], "red", str(self.analysis_data.files_old_map[node.deleted[0]])
+                        tag = (node.deleted[0], STATUS_DELETED, None)
                     elif t_add == 1:
                         f_name, c, p = node.added[0], "green", str(self.analysis_data.files_new_map[node.added[0]])
+                        tag = (node.added[0], STATUS_ADDED, None)
                     elif t_ren == 1:
                         f_name = f"{node.renamed[0][0]}{self.t('renamed_tag').format(node.renamed[0][1])}"
                         c, p = "#1976d2", str(self.analysis_data.files_new_map[node.renamed[0][0]])
+                        tag = (node.renamed[0][0], STATUS_RENAMED, node.renamed[0][1])
                     else:
                         f_name, c, p = node.common[0], "gray", str(self.analysis_data.files_new_map[node.common[0]])
+                        tag = (node.common[0], STATUS_COMMON, None)
                         
                     item = QTreeWidgetItem([f_name])
                     item.setForeground(0, QColor(c))
                     item.setData(0, 32, p)
+                    item.setData(0, FILE_ROLE, tag)
                     if isinstance(parent_widget, QTreeWidget): parent_widget.addTopLevelItem(item)
                     else: parent_widget.addChild(item)
                     return 
@@ -617,6 +793,7 @@ class SpriteComparerApp(QMainWindow):
 
                 current_widget = QTreeWidgetItem([item_text])
                 current_widget.setForeground(0, color)
+                current_widget.setData(0, GROUP_ROLE, name)
                 if first_path: current_widget.setData(0, 32, first_path)
                 
                 if level == 1:
@@ -636,6 +813,7 @@ class SpriteComparerApp(QMainWindow):
                     it = QTreeWidgetItem([f])
                     it.setForeground(0, QColor("gray"))
                     it.setData(0, 32, str(self.analysis_data.files_new_map[f]))
+                    it.setData(0, FILE_ROLE, (f, STATUS_COMMON, None))
                     current_widget.addChild(it)
             if node.deleted:
                 tgt = current_widget
@@ -647,6 +825,7 @@ class SpriteComparerApp(QMainWindow):
                 for f in sorted(node.deleted):
                     it = QTreeWidgetItem([f]); it.setForeground(0, QColor("red"))
                     it.setData(0, 32, str(self.analysis_data.files_old_map[f]))
+                    it.setData(0, FILE_ROLE, (f, STATUS_DELETED, None))
                     tgt.addChild(it)
             if node.added:
                 tgt = current_widget
@@ -658,6 +837,7 @@ class SpriteComparerApp(QMainWindow):
                 for f in sorted(node.added):
                     it = QTreeWidgetItem([f]); it.setForeground(0, QColor("green"))
                     it.setData(0, 32, str(self.analysis_data.files_new_map[f]))
+                    it.setData(0, FILE_ROLE, (f, STATUS_ADDED, None))
                     tgt.addChild(it)
             if node.renamed:
                 tgt = current_widget
@@ -670,25 +850,53 @@ class SpriteComparerApp(QMainWindow):
                     it = QTreeWidgetItem([f"{new_n}{self.t('renamed_tag').format(old_n)}"])
                     it.setForeground(0, QColor("#1976d2"))
                     it.setData(0, 32, str(self.analysis_data.files_new_map[new_n]))
+                    it.setData(0, FILE_ROLE, (new_n, STATUS_RENAMED, old_n))
                     tgt.addChild(it)
 
         _render(self.tree, root, None, 0)
+
+    # --- GALLERY ---
+    def update_gallery(self) -> None:
+        """
+        Shows in the gallery the files under the selected tree items, in tree order,
+        or every file in the tree when nothing is selected.
+        """
+        selected = self.tree.selectedItems()
+        roots = selected or [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
+
+        entries: list[GalleryEntry] = []
+        seen: set = set()
+        stack = list(reversed(roots))
+        while stack:
+            item = stack.pop()
+            tag = item.data(0, FILE_ROLE)
+            if tag:
+                key, status, old_name = tag
+                if (key, status) not in seen:
+                    seen.add((key, status))
+                    file_map = self.analysis_data.files_old_map if status == STATUS_DELETED else self.analysis_data.files_new_map
+                    entries.append(GalleryEntry(key, str(file_map.get(key, "")), status, old_name))
+            stack.extend(item.child(i) for i in reversed(range(item.childCount())))
+        self.gallery.show_entries(entries, from_selection=bool(selected))
+
+    def add_filter_from_gallery(self, name: str, include: bool) -> None:
+        (self.table_include if include else self.table_exclude).add_row(name)
 
     # --- USER ACTIONS ---
     def on_double_click(self, item, column):
         self.open_file_from_item(item)
             
     def on_right_click(self, position):
-        selected_items = self.tree.selectedItems()
+        selected_items = self.selected_tree_items()
         if not selected_items: return
 
         menu = QMenu()
         action_preview = menu.addAction(self.t("ctx_view"))
         menu.addSeparator()
         
-        copy_menu = menu.addMenu("📋 Copy Name")
-        action_copy_local = copy_menu.addAction("1. Local Name")
-        action_copy_full = copy_menu.addAction("2. Full Path")
+        action_copy_local = menu.addAction(self.t("ctx_copy_local"))
+        action_copy_full = menu.addAction(self.t("ctx_copy_full"))
+        action_copy_full.setShortcut(QKeySequence(QKeySequence.StandardKey.Copy))  # shown as a hint
         
         menu.addSeparator()
         action_inc = menu.addAction(self.t("ctx_inc"))
@@ -707,26 +915,70 @@ class SpriteComparerApp(QMainWindow):
             
         elif action == action_inc or action == action_exc:
             for item in selected_items:
-                raw_text = item.text(0)
-                clean_name = raw_text.split(' (')[0].split(' (+')[0].replace("❌ ", "").replace("✅ ", "").replace("🔄 ", "")
+                clean_name = self.item_name(item)
                 if action == action_inc: 
                     self.table_include.add_row(clean_name)
                 elif action == action_exc: 
                     self.table_exclude.add_row(clean_name)
+
+    def selected_tree_items(self) -> list:
+        """The selected tree items, in the order the tree shows them."""
+        iterator = QTreeWidgetItemIterator(self.tree, QTreeWidgetItemIterator.IteratorFlag.Selected)
+        items = []
+        while iterator.value():
+            items.append(iterator.value())
+            iterator += 1
+        return items
+
+    def eventFilter(self, obj, event) -> bool:
+        # Qt's own Ctrl+C in a tree copies only the current item's label, e.g. "weapon (1)"
+        if obj is self.tree and event.type() == QEvent.Type.KeyPress and event.matches(QKeySequence.StandardKey.Copy):
+            items = self.selected_tree_items()
+            if items:
+                self.copy_names(items, full_path=True)
+            return True
+        return super().eventFilter(obj, event)
 
     def open_file_from_item(self, item):
         file_path = item.data(0, 32)
         if file_path and os.path.exists(file_path): 
             QDesktopServices.openUrl(QUrl.fromLocalFile(file_path))
 
-    def get_full_path_str(self, item):
-        path_parts = []
+    def item_name(self, item) -> str:
+        """
+        The name a tree item stands for: a file's own name (without folders), or a
+        group's part of the name. Status groups ("Deleted (3)") give their label.
+        """
+        tag = item.data(0, FILE_ROLE)
+        if tag:
+            return file_name(tag[0])
+        group = item.data(0, GROUP_ROLE)
+        if group:
+            return group
+        label = item.text(0).split(' (')[0]
+        for status_key in ("cb_del", "cb_add", "cb_ren"):
+            prefix = self.t(status_key).split(' (')[0]
+            if label == prefix:
+                return prefix.split(' ', 1)[-1]  # drop the emoji
+        return label
+
+    def get_full_path_str(self, item) -> str:
+        """
+        A file's full name, or for a group the name prefix it stands for: the
+        groups above it joined with "_". File names already hold their prefixes;
+        status groups and the "Other" group add nothing.
+        """
+        tag = item.data(0, FILE_ROLE)
+        if tag:
+            return file_name(tag[0])
+        parts = []
         current = item
         while current:
-            text = current.text(0).split(' (')[0].split(' (+')[0].replace("❌ ", "").replace("✅ ", "").replace("🔄 ", "")
-            path_parts.insert(0, text)
+            group = current.data(0, GROUP_ROLE)
+            if group and group != OTHER_GROUP:
+                parts.append(group)
             current = current.parent()
-        return "_".join(path_parts)
+        return "_".join(reversed(parts)) or self.item_name(item)
 
     def copy_names(self, items, full_path=False):
         names = []
@@ -734,8 +986,7 @@ class SpriteComparerApp(QMainWindow):
             if full_path:
                 names.append(self.get_full_path_str(item))
             else:
-                clean_name = item.text(0).split(' (')[0].split(' (+')[0].replace("❌ ", "").replace("✅ ", "").replace("🔄 ", "")
-                names.append(clean_name)
+                names.append(self.item_name(item))
         QApplication.clipboard().setText("\n".join(names))
         
     def copy_visible_tree(self):
@@ -772,11 +1023,17 @@ class SpriteComparerApp(QMainWindow):
             f_ren = f_ren_base if self.cb_state_ren.isChecked() else {}
             f_com = f_com_base if self.cb_state_com.isChecked() else set()
 
+        def copy_to(src: Path, dst_dir: Path, key: str) -> None:
+            # A key may hold folders when several files share a name
+            dst = dst_dir / key
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
         if self.is_single_mode:
             output_dir = base_dir / f"Export_{prof_name}_{v1_name}"
             output_dir.mkdir(parents=True, exist_ok=True)
             for f in f_com: 
-                shutil.copy2(self.analysis_data.files_old_map[f], output_dir / f)
+                copy_to(self.analysis_data.files_old_map[f], output_dir, f)
         else:
             v2_name = self.combo_v2.currentText().replace(" ", "_")
             output_dir = base_dir / f"Export_{prof_name}_{v1_name}_vs_{v2_name}"
@@ -791,10 +1048,10 @@ class SpriteComparerApp(QMainWindow):
             if f_ren: ren_dir.mkdir(parents=True, exist_ok=True)
             if f_com: com_dir.mkdir(parents=True, exist_ok=True)
 
-            for f in f_del: shutil.copy2(self.analysis_data.files_old_map[f], del_dir / f)
-            for f in f_add: shutil.copy2(self.analysis_data.files_new_map[f], add_dir / f)
-            for f in f_ren: shutil.copy2(self.analysis_data.files_new_map[f], ren_dir / f)
-            for f in f_com: shutil.copy2(self.analysis_data.files_new_map[f], com_dir / f)
+            for f in f_del: copy_to(self.analysis_data.files_old_map[f], del_dir, f)
+            for f in f_add: copy_to(self.analysis_data.files_new_map[f], add_dir, f)
+            for f in f_ren: copy_to(self.analysis_data.files_new_map[f], ren_dir, f)
+            for f in f_com: copy_to(self.analysis_data.files_new_map[f], com_dir, f)
 
         QMessageBox.information(self, self.t("btn_export"), self.t("msg_export") + str(output_dir))
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(output_dir)))
