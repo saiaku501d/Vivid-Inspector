@@ -13,8 +13,9 @@ from PyQt6.QtGui import QColor, QDesktopServices
 from PyQt6.QtCore import Qt, QUrl
 
 from ui.components.filter_table import FilterTable
+from ui.components.version_dialog import VersionDialog
 from utils.i18n import LocalizationManager
-from utils.config import ConfigManager
+from utils.config import ConfigManager, edit_version
 from core.analyzer import AssetAnalyzer, AnalysisResult
 from core.file_utils import file_name, get_file_path_parts
 from core.filters import passes_filters
@@ -127,16 +128,25 @@ class SpriteComparerApp(QMainWindow):
         layout_old = QHBoxLayout()
         self.lbl_v1 = QLabel()
         self.combo_v1 = QComboBox()
+        self.btn_edit_v1 = QPushButton("✏️")
         layout_old.addWidget(self.lbl_v1)
         layout_old.addWidget(self.combo_v1)
+        layout_old.addWidget(self.btn_edit_v1)
         paths_layout.addLayout(layout_old)
         
         layout_new = QHBoxLayout()
         self.lbl_v2 = QLabel()
         self.combo_v2 = QComboBox()
+        self.btn_edit_v2 = QPushButton("✏️")
         layout_new.addWidget(self.lbl_v2)
         layout_new.addWidget(self.combo_v2)
+        layout_new.addWidget(self.btn_edit_v2)
         paths_layout.addLayout(layout_new)
+
+        for combo, btn in ((self.combo_v1, self.btn_edit_v1), (self.combo_v2, self.btn_edit_v2)):
+            btn.setFixedWidth(35)
+            btn.clicked.connect(lambda _, c=combo: self.edit_selected_version(c))
+            combo.currentIndexChanged.connect(self.update_edit_buttons)
         
         self.group_paths.setLayout(paths_layout)
         left_layout.addWidget(self.group_paths)
@@ -251,6 +261,8 @@ class SpriteComparerApp(QMainWindow):
         self.btn_del_version.setText(self.t("btn_del_v"))
         self.lbl_v1.setText(self.t("lbl_v1"))
         self.lbl_v2.setText(self.t("lbl_v2"))
+        self.btn_edit_v1.setToolTip(self.t("tip_edit_v"))
+        self.btn_edit_v2.setToolTip(self.t("tip_edit_v"))
         
         self.btn_compare.setText(self.t("btn_analyze"))
         
@@ -395,7 +407,35 @@ class SpriteComparerApp(QMainWindow):
             
         self.combo_v1.blockSignals(False)
         self.combo_v2.blockSignals(False)
+        self.update_edit_buttons()
         self.update_internal_paths()
+
+    def update_edit_buttons(self):
+        """Enables the edit buttons only when their combo box holds a version."""
+        self.btn_edit_v1.setEnabled(bool(self.combo_v1.currentText()))
+        self.btn_edit_v2.setEnabled(self.combo_v2.currentIndex() > 0)  # index 0 is the "none" mode
+
+    def edit_selected_version(self, combo: QComboBox) -> bool:
+        """
+        Opens the edit dialog for the version selected in the given combo box.
+
+        Returns:
+            bool: True if the version was changed.
+        """
+        name = combo.currentText()
+        prof = self.config.get("profiles", {}).get(self.current_profile_name)
+        if not prof or name not in prof.get("versions", {}):
+            return False
+
+        dialog = VersionDialog(self, self.t, prof["versions"], name)
+        if dialog.exec() != VersionDialog.DialogCode.Accepted:
+            return False
+
+        self.save_settings()  # store the current selections before they are renamed
+        edit_version(prof, name, dialog.name(), dialog.path())
+        self.update_version_combos()
+        self.save_settings()
+        return True
 
     def update_internal_paths(self):
         prof = self.config.get("profiles")[self.current_profile_name]
@@ -424,8 +464,14 @@ class SpriteComparerApp(QMainWindow):
         self.update_internal_paths()
         self.save_settings()
         
-        if not self.path_old or not Path(self.path_old).exists():
-            QMessageBox.warning(self, self.t("msg_err"), self.t("err_no_v1"))
+        if not self.combo_v1.currentText():
+            QMessageBox.warning(self, self.t("msg_err"), self.t("err_no_versions"))
+            return
+        if not Path(self.path_old).is_dir():
+            self.report_missing_version(self.combo_v1, "err_no_v1", self.path_old)
+            return
+        if not self.is_single_mode and not Path(self.path_new).is_dir():
+            self.report_missing_version(self.combo_v2, "err_no_v2", self.path_new)
             return
 
         self.label_summary.setText(f"<b>{self.t('msg_wait')}</b>")
@@ -437,6 +483,24 @@ class SpriteComparerApp(QMainWindow):
 
         self.has_data = True
         self.refresh_view() 
+
+    def report_missing_version(self, combo: QComboBox, message_key: str, path: str) -> None:
+        """
+        Tells the user which version's folder is missing and where it was expected,
+        and offers to fix the path. A fixed path restarts the analysis.
+        """
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle(self.t("msg_err"))
+        box.setText(self.t(message_key).format(name=combo.currentText()))
+        box.setInformativeText(self.t("err_missing_hint").format(path=path or self.t("path_not_set")))
+        btn_fix = box.addButton(self.t("btn_fix_path"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(self.t("btn_close"), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(btn_fix)
+        box.exec()
+
+        if box.clickedButton() == btn_fix and self.edit_selected_version(combo):
+            self.compare_folders()
 
     # --- VIEW RENDERING ---
     def get_filtered_files(self, file_collection) -> set | dict:

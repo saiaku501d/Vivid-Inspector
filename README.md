@@ -23,6 +23,7 @@ Vivid Inspector is a desktop tool designed for managing and comparing unpacked g
     * **Context Menus**: Right-click to instantly add file names to your filter lists.
     * **Easy Export**: Copy lists to the clipboard or export specific assets to disk while preserving the structure.
 * **Version Management**: Organize your work with profiles and manage multiple version paths with support for recursive directory scanning.
+* **Moved Folders**: If a version's folder is missing, the error names the version and its path and offers to change the path. The ✏️ button next to a version edits its name and folder.
 
 ## Development
 1. Create a virtual environment and install the dependencies: `pip install -r requirements-dev.txt`

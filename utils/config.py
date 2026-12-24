@@ -1,7 +1,7 @@
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -105,3 +105,51 @@ class ConfigManager:
                     "last_v2": v2_name
                 }
         self.settings["profiles"] = profiles
+
+def validate_version(versions: Dict[str, str], old_name: str, new_name: str, path: str) -> Optional[str]:
+    """
+    Checks an edited version before it is saved.
+
+    Args:
+        versions: The profile's versions (name -> folder path).
+        old_name: The version's current name.
+        new_name: The name entered by the user.
+        path: The folder path entered by the user.
+
+    Returns:
+        Optional[str]: The localization key of the first problem found, or None if the edit is valid.
+    """
+    new_name = new_name.strip()
+    if not new_name:
+        return "err_v_name_empty"
+    if new_name != old_name and new_name in versions:
+        return "err_v_name_taken"
+    if not path.strip() or not Path(path.strip()).is_dir():
+        return "err_v_path_missing"
+    return None
+
+
+def edit_version(profile: Dict[str, Any], old_name: str, new_name: str, path: str) -> None:
+    """
+    Renames a version and/or changes its folder, keeping the order of versions
+    and the profile's last selected versions.
+
+    Raises:
+        KeyError: If the profile has no version named old_name.
+        ValueError: If the edit is not valid (see validate_version).
+    """
+    versions = profile.get("versions", {})
+    if old_name not in versions:
+        raise KeyError(old_name)
+    error = validate_version(versions, old_name, new_name, path)
+    if error:
+        raise ValueError(error)
+
+    new_name, path = new_name.strip(), path.strip()
+    profile["versions"] = {
+        (new_name if name == old_name else name): (path if name == old_name else folder)
+        for name, folder in versions.items()
+    }
+    for key in ("last_v1", "last_v2"):
+        if profile.get(key) == old_name:
+            profile[key] = new_name
