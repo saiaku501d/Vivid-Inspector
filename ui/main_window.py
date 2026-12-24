@@ -15,6 +15,7 @@ from PyQt6.QtCore import Qt, QUrl, QTimer
 
 from ui.components.filter_table import FilterTable
 from ui.components.version_dialog import VersionDialog
+from ui.components.naming_dialog import NamingDialog
 from ui.components.gallery import (
     GalleryEntry, GalleryPanel, STATUS_ADDED, STATUS_COMMON, STATUS_DELETED, STATUS_RENAMED
 )
@@ -22,7 +23,8 @@ from ui.analysis_worker import AnalysisWorker
 from utils.i18n import LocalizationManager
 from utils.config import ConfigManager, edit_version
 from core.analyzer import AnalysisResult, STAGE_HASH
-from core.file_utils import OTHER_GROUP, file_name, get_file_path_parts
+from core.file_utils import OTHER_GROUP, file_name
+from core.naming import NamingRules, group_parts
 from core.filters import passes_filters
 from core.models import TreeNode
 
@@ -123,11 +125,15 @@ class SpriteComparerApp(QMainWindow):
         self.btn_del_profile.clicked.connect(self.delete_profile)
         self.btn_ren_profile.setFixedWidth(35)
         self.btn_del_profile.setFixedWidth(35)
+        self.btn_naming = QPushButton("⚙️")
+        self.btn_naming.setFixedWidth(35)
+        self.btn_naming.clicked.connect(self.edit_naming_rules)
         
         profile_layout.addWidget(self.combo_profile)
         profile_layout.addWidget(self.btn_add_profile)
         profile_layout.addWidget(self.btn_ren_profile)
         profile_layout.addWidget(self.btn_del_profile)
+        profile_layout.addWidget(self.btn_naming)
         self.group_profile.setLayout(profile_layout)
         left_layout.addWidget(self.group_profile)
 
@@ -300,6 +306,7 @@ class SpriteComparerApp(QMainWindow):
         self.btn_add_profile.setText(self.t("btn_new"))
         self.btn_ren_profile.setText(self.t("btn_ren"))
         self.btn_del_profile.setText(self.t("btn_del"))
+        self.btn_naming.setToolTip(self.t("tip_naming"))
         
         self.group_paths.setTitle(self.t("grp_versions"))
         self.btn_add_version.setText(self.t("btn_add_v"))
@@ -427,6 +434,32 @@ class SpriteComparerApp(QMainWindow):
             del prof["versions"][name]
             self.update_version_combos()
             self.save_settings()
+
+    def naming_rules(self) -> NamingRules:
+        """The naming rules of the current context (defaults if it has none)."""
+        prof = self.config.get("profiles", {}).get(self.current_profile_name, {})
+        return NamingRules.from_dict(prof.get("naming"))
+
+    def edit_naming_rules(self) -> bool:
+        """
+        Opens the naming rules of the current context; saved rules regroup the
+        results at once, without a new analysis.
+
+        Returns:
+            bool: True if the rules were changed.
+        """
+        prof = self.config.get("profiles", {}).get(self.current_profile_name)
+        if prof is None:
+            return False
+        names = [file_name(k) for k in self.analysis_data.files_old_map]
+        names += [file_name(k) for k in self.analysis_data.files_new_map]
+        dialog = NamingDialog(self, self.t, self.naming_rules(), names, self.current_profile_name)
+        if dialog.exec() != NamingDialog.DialogCode.Accepted:
+            return False
+        prof["naming"] = dialog.rules().to_dict()
+        self.save_settings()
+        self.refresh_view()
+        return True
 
     def on_profile_changed(self, name: str):
         profiles = self.config.get("profiles")
@@ -613,9 +646,10 @@ class SpriteComparerApp(QMainWindow):
         inc_filters = self.table_include.get_active_filters()
         exc_filters = self.table_exclude.get_active_filters()
         cap_filter = self.cb_capital.isChecked()
+        rules = self.naming_rules()
 
         for f in file_collection:
-            if not passes_filters(f, inc_filters, exc_filters, cap_filter):
+            if not passes_filters(f, inc_filters, exc_filters, cap_filter, rules):
                 continue
 
             if isinstance(filtered, set): 
@@ -722,23 +756,17 @@ class SpriteComparerApp(QMainWindow):
     def build_and_render_tree(self, f_del, f_add, f_com, f_ren):
         self.tree.clear()
         root = TreeNode()
-        
-        for f in f_com:
+        rules = self.naming_rules()
+
+        def node_for(key: str) -> TreeNode:
             n = root
-            for p in get_file_path_parts(f): n = n.children[p]
-            n.common.append(f)
-        for f in f_del:
-            n = root
-            for p in get_file_path_parts(f): n = n.children[p]
-            n.deleted.append(f)
-        for f in f_add:
-            n = root
-            for p in get_file_path_parts(f): n = n.children[p]
-            n.added.append(f)
-        for new_n, old_n in f_ren.items():
-            n = root
-            for p in get_file_path_parts(new_n): n = n.children[p]
-            n.renamed.append((new_n, old_n))
+            for p in group_parts(key, rules): n = n.children[p]
+            return n
+
+        for f in f_com: node_for(f).common.append(f)
+        for f in f_del: node_for(f).deleted.append(f)
+        for f in f_add: node_for(f).added.append(f)
+        for new_n, old_n in f_ren.items(): node_for(new_n).renamed.append((new_n, old_n))
 
         def _render(parent_widget, node, name, level):
             t_del, t_add, t_com, t_ren = node.count_recursive()
@@ -965,7 +993,7 @@ class SpriteComparerApp(QMainWindow):
     def get_full_path_str(self, item) -> str:
         """
         A file's full name, or for a group the name prefix it stands for: the
-        groups above it joined with "_". File names already hold their prefixes;
+        groups above it joined with the context's first separator. File names already hold their prefixes;
         status groups and the "Other" group add nothing.
         """
         tag = item.data(0, FILE_ROLE)
@@ -978,7 +1006,7 @@ class SpriteComparerApp(QMainWindow):
             if group and group != OTHER_GROUP:
                 parts.append(group)
             current = current.parent()
-        return "_".join(reversed(parts)) or self.item_name(item)
+        return self.naming_rules().join_separator.join(reversed(parts)) or self.item_name(item)
 
     def copy_names(self, items, full_path=False):
         names = []

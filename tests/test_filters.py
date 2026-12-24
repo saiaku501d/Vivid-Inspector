@@ -24,3 +24,10 @@ def test_capital_second_part():
 def test_filters_look_at_file_name_not_folder():
     assert not passes_filters("hero/enemy_idle.png", ["hero"], [], False)
     assert passes_filters("sub_dir/ui_Button.png", [], [], True)
+
+
+def test_capital_second_part_follows_the_naming_rules():
+    from core.naming import NamingRules
+    assert passes_filters("ui-Button.png", [], [], True, NamingRules(separators="-"))
+    assert not passes_filters("ui-Button.png", [], [], True)
+    assert passes_filters("uiButton.png", [], [], True, NamingRules(separators="", split_camel_case=True))
