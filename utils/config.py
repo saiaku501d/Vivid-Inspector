@@ -81,9 +81,7 @@ class ConfigManager:
                     "last_v2": ""
                 }
             },
-            "current_profile": "Default Game",
-            "filters_in": {},
-            "filters_out": {}
+            "current_profile": "Default Game"
         }
 
     def _validate_profiles(self) -> None:
@@ -105,6 +103,22 @@ class ConfigManager:
                     "last_v2": v2_name
                 }
         self.settings["profiles"] = profiles
+        self._move_filters_to_profile()
+
+    def _move_filters_to_profile(self) -> None:
+        """
+        Filters used to be shared by all profiles. The shared ones go to the
+        profile that was open last, the one they were last used with.
+        """
+        profiles = self.settings["profiles"]
+        if not profiles:
+            return
+        current = self.settings.get("current_profile")
+        profile = profiles[current] if current in profiles else next(iter(profiles.values()))
+        for key in ("filters_in", "filters_out"):
+            shared = self.settings.pop(key, None)
+            if shared:
+                profile.setdefault(key, shared)
 
 def validate_version(versions: Dict[str, str], old_name: str, new_name: str, path: str) -> Optional[str]:
     """

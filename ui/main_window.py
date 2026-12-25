@@ -365,8 +365,6 @@ class SpriteComparerApp(QMainWindow):
         self.combo_profile.setCurrentText(self.current_profile_name)
         self.combo_profile.blockSignals(False)
         
-        self.table_include.load_dict(self.config.get("filters_in", {}))
-        self.table_exclude.load_dict(self.config.get("filters_out", {}))
         self.gallery.set_thumb_size(self.config.get("gallery_thumb_size", self.gallery.slider.value()))
         splitter_sizes = self.config.get("results_splitter")
         if splitter_sizes:
@@ -379,15 +377,17 @@ class SpriteComparerApp(QMainWindow):
         
         profiles = self.config.get("profiles", {})
         if self.current_profile_name in profiles:
-            profiles[self.current_profile_name]["last_v1"] = self.combo_v1.currentText()
-            profiles[self.current_profile_name]["last_v2"] = self.combo_v2.currentText()
+            prof = profiles[self.current_profile_name]
+            prof["last_v1"] = self.combo_v1.currentText()
+            prof["last_v2"] = self.combo_v2.currentText()
+            prof["filters_in"] = self.table_include.to_dict()
+            prof["filters_out"] = self.table_exclude.to_dict()
+            prof["filter_capital"] = self.cb_capital.isChecked()
             
         new_settings = {
             "language": self.combo_lang.currentText(),
             "profiles": profiles,
             "current_profile": self.combo_profile.currentText(),
-            "filters_in": self.table_include.to_dict(),
-            "filters_out": self.table_exclude.to_dict(),
             "gallery_thumb_size": self.gallery.slider.value(),
             "results_splitter": self.results_splitter.sizes(),
         }
@@ -406,10 +406,11 @@ class SpriteComparerApp(QMainWindow):
         if not self.current_profile_name: return
         new_name, ok = QInputDialog.getText(self, self.t("btn_ren"), self.t("prompt_name"), text=self.current_profile_name)
         if ok and new_name and new_name != self.current_profile_name:
+            self.save_settings()  # store the current filters before the context is renamed
             profiles = self.config.get("profiles")
             profiles[new_name] = profiles.pop(self.current_profile_name)
+            self.current_profile_name = new_name  # first: the next line signals a context change
             self.combo_profile.setItemText(self.combo_profile.currentIndex(), new_name)
-            self.current_profile_name = new_name
             self.save_settings()
 
     def delete_profile(self):
@@ -418,6 +419,8 @@ class SpriteComparerApp(QMainWindow):
         if reply == QMessageBox.StandardButton.Yes:
             profiles = self.config.get("profiles")
             del profiles[self.current_profile_name]
+            self.current_profile_name = ""  # its filters must not be stored in the next context
+            self._refresh_timer.stop()
             idx = self.combo_profile.currentIndex()
             self.combo_profile.removeItem(idx)
             if not profiles:
@@ -495,8 +498,21 @@ class SpriteComparerApp(QMainWindow):
     def on_profile_changed(self, name: str):
         profiles = self.config.get("profiles")
         if name in profiles:
+            if self._refresh_timer.isActive():
+                self.refresh_view()  # apply the last filter edit while its context is still open
+            self.save_settings()  # the versions and filters of the context being left
             self.current_profile_name = name
+            self.load_filters()
             self.update_version_combos()
+
+    def load_filters(self) -> None:
+        """Shows the text filters of the current context."""
+        prof = self.config.get("profiles", {}).get(self.current_profile_name, {})
+        self.table_include.load_dict(prof.get("filters_in", {}))
+        self.table_exclude.load_dict(prof.get("filters_out", {}))
+        self.cb_capital.blockSignals(True)
+        self.cb_capital.setChecked(bool(prof.get("filter_capital", False)))
+        self.cb_capital.blockSignals(False)
 
     def update_version_combos(self):
         profiles = self.config.get("profiles", {})
