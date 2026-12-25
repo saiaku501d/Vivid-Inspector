@@ -2,7 +2,7 @@ import logging
 import time
 from typing import Optional
 
-from PyQt6.QtCore import QThread, pyqtSignal
+from PySide6.QtCore import QThread, Signal
 
 from core.analyzer import AnalysisCancelled, AnalysisResult, AssetAnalyzer
 from core.hash_cache import HashCache
@@ -19,7 +19,7 @@ class AnalysisWorker(QThread):
     """
 
     # (stage, done, total) as reported by the analyzer, at most every PROGRESS_INTERVAL seconds
-    progress = pyqtSignal(str, int, int)
+    progress = Signal(str, int, int)
 
     PROGRESS_INTERVAL = 0.05
 
